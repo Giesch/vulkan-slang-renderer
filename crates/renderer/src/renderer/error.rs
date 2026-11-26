@@ -129,6 +129,35 @@ pub enum InvalidIndices {
 #[error("a uniform buffer needs a nonzero size")]
 pub struct EmptyUniformBuffer;
 
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum InvalidBufferBytes {
+    #[error("a buffer element stride must be nonzero")]
+    ZeroStride,
+    #[error("a storage buffer needs at least one element; vulkan cannot allocate an empty buffer")]
+    Empty,
+    #[error("{bytes} bytes are not a whole number of {element_stride}-byte elements")]
+    PartialElement { bytes: usize, element_stride: u32 },
+    #[error("{count} initial elements do not fit a buffer of {len}")]
+    TooManyInitialElements { count: usize, len: u32 },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum StorageBufferWriteRejected {
+    #[error("storage buffer slot {index} was dropped")]
+    NotLive { index: usize },
+    #[error("{bytes} bytes do not fit in a {capacity}-byte storage buffer")]
+    ExceedsCapacity { bytes: usize, capacity: u64 },
+}
+
+pub type BufferBytesErrors = (
+    InvalidBufferBytes,
+    std::num::TryFromIntError,
+    StorageBufferWriteRejected,
+    vk::Result,
+);
+
+pub type BufferBytesWriteErrors = (InvalidBufferBytes, StorageBufferWriteRejected);
+
 /// Debug builds only: the shader's vertex entry point takes unsupported
 /// struct parameters or does not match the pipeline config's draw-call kind.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -298,6 +327,24 @@ pub enum IndirectRejected {
     DrawCountOutOfRange { count: u32, max: u32 },
     #[error("indirect draw exceeds buffer allocation")]
     ExceedsAllocation,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum PushConstantsRejected {
+    #[error("{family} pipeline {pipeline} is not live")]
+    PipelineNotLive {
+        family: &'static str,
+        pipeline: usize,
+    },
+    #[error(
+        "{family} pipeline {pipeline} expects {expected} of push constants, but the command supplies {found}"
+    )]
+    Mismatch {
+        family: &'static str,
+        pipeline: usize,
+        expected: String,
+        found: String,
+    },
 }
 
 /// A graph draw named an index buffer that is no longer live. Because the
