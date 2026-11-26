@@ -12,6 +12,8 @@
 //! - Command generation: pipelines, dispatch sizes, draw arguments, push
 //!   constants, and picking coordinates passed to the backend.
 //! - Address resolution: current-frame, previous-frame, and singleton buffers.
+//!
+//! `plain_backend_tests` drives plain-data graphs against the same fake.
 
 use super::*;
 use crate::backend::{BufferAddressKind, PhysicalImage};
@@ -22,11 +24,11 @@ type Events = Rc<RefCell<Vec<String>>>;
 /// The fake backend's own failure, standing in for a Vulkan/allocation error.
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
 #[error("{0} failed")]
-struct FakeFailure(&'static str);
+pub(super) struct FakeFailure(pub(super) &'static str);
 
 /// The fake backend's frame error: its own failure or one of the graph's.
 #[derive(Debug, thiserror::Error)]
-enum FakeFrameError {
+pub(super) enum FakeFrameError {
     #[error(transparent)]
     Backend(#[from] FakeFailure),
     #[error(transparent)]
@@ -40,14 +42,14 @@ impl From<eros::ErrorUnion<GraphFrameErrors>> for FakeFrameError {
 }
 
 impl FakeFrameError {
-    fn into_graph(self) -> eros::ErrorUnion<GraphFrameErrors> {
+    pub(super) fn into_graph(self) -> eros::ErrorUnion<GraphFrameErrors> {
         match self {
             Self::Graph(error) => error.union(),
             Self::Backend(error) => panic!("expected a graph error, got {error:?}"),
         }
     }
 
-    fn into_backend(self) -> FakeFailure {
+    pub(super) fn into_backend(self) -> FakeFailure {
         match self {
             Self::Backend(error) => error,
             Self::Graph(error) => panic!("expected a backend error, got {error:?}"),
@@ -55,7 +57,7 @@ impl FakeFrameError {
     }
 }
 
-fn fail_if(failed: bool, what: &'static str) -> Result<(), FakeFailure> {
+pub(super) fn fail_if(failed: bool, what: &'static str) -> Result<(), FakeFailure> {
     if failed {
         Err(FakeFailure(what))
     } else {
@@ -63,14 +65,14 @@ fn fail_if(failed: bool, what: &'static str) -> Result<(), FakeFailure> {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum FailPoint {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum FailPoint {
     Wait,
     Submit,
     Present,
 }
 
-struct Resource {
+pub(super) struct Resource {
     id: usize,
     events: Events,
 }
@@ -81,14 +83,14 @@ impl Drop for Resource {
     }
 }
 
-struct Fake {
-    events: Events,
+pub(super) struct Fake {
+    pub(super) events: Events,
     max: u32,
     allocated: usize,
     fail_allocation: Option<usize>,
-    fail: Option<FailPoint>,
-    live: bool,
-    index_buffers_live: bool,
+    pub(super) fail: Option<FailPoint>,
+    pub(super) live: bool,
+    pub(super) index_buffers_live: bool,
     registered: Vec<Rc<Resource>>,
 }
 
@@ -641,10 +643,12 @@ struct Addresses;
 impl GraphBindingSet for Addresses {
     fn visit(&self, visit: &mut dyn FnMut(GraphBinding)) {
         visit(GraphBinding::Buffer(
-            GpuUpdatedSlot::<u32>::from_backend(2).current().erased(),
+            GpuUpdatedSlot::<u32>::from_backend(2, 4).current().erased(),
         ));
         visit(GraphBinding::Buffer(
-            GpuUpdatedSlot::<u32>::from_backend(2).previous().erased(),
+            GpuUpdatedSlot::<u32>::from_backend(2, 4)
+                .previous()
+                .erased(),
         ));
         visit(GraphBinding::Buffer(
             SingletonSlot::<u32>::from_backend(3, 4).addr_at(2).erased(),
@@ -668,13 +672,13 @@ impl GraphShaderParams for AddressParams {
     fn assemble_input(_: &Addresses, resolver: &BindingResolver<'_>) -> Self {
         assert_eq!(
             resolver
-                .buf(GpuUpdatedSlot::<u32>::from_backend(2).current())
+                .buf(GpuUpdatedSlot::<u32>::from_backend(2, 4).current())
                 .to_raw(),
             1200
         );
         assert_eq!(
             resolver
-                .read_buf(GpuUpdatedSlot::<u32>::from_backend(2).previous())
+                .read_buf(GpuUpdatedSlot::<u32>::from_backend(2, 4).previous())
                 .to_raw(),
             2200
         );

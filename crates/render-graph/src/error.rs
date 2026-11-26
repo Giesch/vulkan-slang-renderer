@@ -127,6 +127,99 @@ pub struct IndexRangeOutOfBounds {
     pub whole: u32,
 }
 
+#[derive(Debug, thiserror::Error)]
+#[error("plain render graph bindings are invalid:{}", problems.iter().map(|problem| format!("\n  - {problem}")).collect::<String>())]
+pub struct PlainBindingsInvalid {
+    pub problems: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("render graph: {declared} values declared but {received} received")]
+pub struct PlainValueCountMismatch {
+    pub declared: usize,
+    pub received: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("render graph: required value {name} is absent")]
+pub struct RequiredPlainValueAbsent {
+    pub name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("render graph: value {name} has {received} bytes; its schema is {expected} bytes")]
+pub struct PlainValueSizeMismatch {
+    pub name: String,
+    pub received: usize,
+    pub expected: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("render graph: value {name} has {count} elements; at most {max_len} fit")]
+pub struct PlainArrayExceedsCapacity {
+    pub name: String,
+    pub count: u32,
+    pub max_len: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error(
+    "render graph: value {name} has {received} bytes for {count} elements of {elem_size} bytes"
+)]
+pub struct PlainArraySizeMismatch {
+    pub name: String,
+    pub received: usize,
+    pub count: u32,
+    pub elem_size: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("render graph: value {name} is declared {expected} but received {received}")]
+pub struct PlainValueKindMismatch {
+    pub name: String,
+    pub expected: &'static str,
+    pub received: &'static str,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("render graph: value {name} is {} but its optional scope's gate {gate} is {}", if *.present { "present" } else { "absent" }, if *.gate_present { "present" } else { "absent" })]
+pub struct PlainValuePresenceMismatch {
+    pub name: String,
+    pub gate: String,
+    pub present: bool,
+    pub gate_present: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("render graph: value {name} is absent but a running command reads it")]
+pub struct PlainValueUnavailable {
+    pub name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error(
+    "render graph: uniform {name} resolved to different bytes across commands in the same frame; a texture written between consumers must be bound through a push block"
+)]
+pub struct PlainUniformValueConflict {
+    pub name: String,
+}
+
+pub type PlainNewErrors = (GraphValidationFailed, PlainBindingsInvalid);
+
+pub type PlainPlanErrors = (
+    PlainValueCountMismatch,
+    RequiredPlainValueAbsent,
+    PlainValueSizeMismatch,
+    PlainArrayExceedsCapacity,
+    PlainArraySizeMismatch,
+    PlainValueKindMismatch,
+    PlainValuePresenceMismatch,
+    PlainValueUnavailable,
+    PlainUniformValueConflict,
+    UploadExceedsCapacity,
+    IndexRangeOutOfBounds,
+);
+
 /// Errors from [`RenderGraph::new`](crate::RenderGraph::new).
 pub type NewErrors = (GraphValidationFailed,);
 
@@ -156,4 +249,13 @@ pub type GraphFrameErrors = (
     UploadExceedsCapacity,
     UniformSizeMismatch,
     IndexRangeOutOfBounds,
+    PlainValueCountMismatch,
+    RequiredPlainValueAbsent,
+    PlainValueSizeMismatch,
+    PlainArrayExceedsCapacity,
+    PlainArraySizeMismatch,
+    PlainValueKindMismatch,
+    PlainValuePresenceMismatch,
+    PlainValueUnavailable,
+    PlainUniformValueConflict,
 );
