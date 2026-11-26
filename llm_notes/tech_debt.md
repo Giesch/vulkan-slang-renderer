@@ -28,7 +28,7 @@ Each entry states what's wrong, why it's tolerable today, and what "done" means.
 > preserved in both files so cross-references from other notes stay valid.
 
 - **1.** [Vulkan objects leak when an init function fails partway](#1-vulkan-objects-leak-when-an-init-function-fails-partway) — **open, scope changed**: old vertex/mesh repro superseded; pipeline, index/texture upload, and hot-reload module leaks remain
-- **2.** [Dangling pipeline when a hot reload's `create_graphics_pipeline` fails](#2-dangling-pipeline-when-a-hot-reloads-create_graphics_pipeline-fails) — **open correctness bug**: graphics and compute reload swap layouts and retire handles before creation succeeds (debug builds only)
+- **2.** [Dangling pipeline when a hot reload's `create_graphics_pipeline` fails](#2-dangling-pipeline-when-a-hot-reloads-create_graphics_pipeline-fails--done) — **done**: graphics and compute hot reload build replacement pipelines before swapping layouts and retiring old handles
 - **4.** [Duplicate struct names across shared slang modules resolve by silent last-write-wins](#4-duplicate-struct-names-across-shared-slang-modules-resolve-by-silent-last-write-wins) — **open, broader scope**: bare-name overwrite covers structs and enums across namespaces and collapsed Rust module owners
 - **5.** [Validation and fault injection cannot run in release builds](#5-validation-and-fault-injection-cannot-run-in-release-builds) — **open, expanded scope**: release sweeps must also propagate profile and validation into the nested GPU readback fixture
 - **6.** [Fresh-environment builds: friction log from the workspace-migration session](#6-fresh-environment-builds-friction-log-from-the-workspace-migration-session) — **partially resolved**: vendored `shader-slang` superseded local Slang CMake/env setup; Linux/`cargo-insta` onboarding and remeasured disk policy remain (timing tracked in §12)
@@ -128,60 +128,37 @@ non-vacuous by skipping a `destroy_image_view` and watching
 `VUID-vkDestroyDevice-device-05137` appear (`build_reproducibility.md` §7.2/§7.4).
 Only the forcing-a-failure-at-each-`?` half is still manual.
 
-## 2. Dangling pipeline when a hot reload's `create_graphics_pipeline` fails
+## 2. Dangling pipeline when a hot reload's `create_graphics_pipeline` fails — **done**
 
-> **Current status (`main` `a5c9fa3`): Still open, broader than graphics.** Both
-> graphics
-> ([`renderer.rs:3043-3085`](../crates/renderer/src/renderer.rs#L3043-L3085)) and
-> compute
-> ([`renderer.rs:3092-3159`](../crates/renderer/src/renderer.rs#L3092-L3159))
-> hot reload swap in the new layout and retire live handles onto `old_pipelines`
-> before pipeline creation succeeds. Contrary to the log-and-continue account
-> below, creation errors propagate as `DrawError` and exit `run_loop`
-> ([`app.rs:57-59`](../crates/mltrs/src/app.rs#L57-L59)), risking double
-> destruction at teardown or stale-handle/wrong-layout draws if rendering
-> continues. Build against the candidate layout, release failed modules/layouts,
-> and commit atomically without aborting the frame. Historical note follows.
+Fixed. Both graphics (`try_shader_recompile`) and compute
+(`try_compute_shader_recompile`) hot reload previously swapped in the candidate
+layout and queued the active `vk::Pipeline` on `old_pipelines` before pipeline
+creation succeeded. A failed rebuild propagated out as a `DrawError` and left
+the live pipeline slot paired with a replaced layout and a handle already
+queued for deferred destruction, risking double destruction at teardown or
+use-after-free if rendering continued.
 
-**Not debt — an actual correctness bug**, found while surveying §1 and kept
-here so it isn't lost. Unlike §1 this one is use-after-free, not a leak: the
-renderer keeps drawing with a `vk::Pipeline` it has already queued for
-destruction.
+Both reload paths now build the candidate layout and replacement `vk::Pipeline`
+first, and only swap them in and queue the previous pipeline and layouts for
+deferred destruction once creation succeeds. If shader compilation, shader
+module creation, or pipeline creation fails, the reload logs the error and
+returns `Ok(())` so the existing pipeline stays untouched and rendering
+continues. When failure happens after `create_from_atlas` succeeds, the unused
+candidate pipeline layout and descriptor set layouts are destroyed immediately,
+and both `create_graphics_pipeline` and the shared `create_compute_vk_pipeline`
+destroy their temporary shader modules on the error path. A partial failure
+inside `VkCreate::vk_create` itself (creating some descriptor set layouts
+before a later one fails) still leaks those layouts; that init-path cleanup
+debt remains tracked under §1.
 
-**The problem.** In `try_shader_recompile` (`src/renderer.rs:2638-2668`) the
-old pipeline handle is retired *before* its replacement exists:
+Verified by temporarily forcing the rebuild to fail in `try_shader_recompile`
+and touching `basic_triangle`'s shader under lavapipe with `VKR_SWEEP=1`: the
+reload logged its error, frames kept presenting, and teardown exited 0 with no
+validation messages.
 
-```rust
-self.old_pipelines.push((                     // :2648 — queued for destruction
-    self.total_frames,
-    render_pipeline_mut.pipeline,             // vk::Pipeline is Copy — the field still holds it
-    tmp_pipeline_layout.pipeline_layout,
-    descriptor_set_layouts,
-));
-// ...
-render_pipeline_mut.pipeline = create_graphics_pipeline(/* ... */)?;   // :2659 — may fail
-```
-
-If that `?` returns `Err`, the assignment never happens, so
-`render_pipeline_mut.pipeline` still holds the handle now sitting in
-`old_pipelines`. A few frames later the deferred cleanup destroys it and the
-renderer draws with a dead pipeline.
-
-**Why it hasn't bitten.** Debug builds only (hot reload is
-`#[cfg(debug_assertions)]`), and hard to reach: shader compile errors return
-early at `:2632`, so you need a shader that compiles cleanly but that Vulkan
-then refuses to build a pipeline from. It is also silent when it does happen —
-the failed reload logs an error and the corruption shows up frames later as a
-GPU hang or garbage output, with no obvious link back to the reload.
-
-**Fix.** Build the new pipeline first; only retire the old handle once the new
-one succeeds. That ordering also makes the reload atomic — a failed recompile
-leaves the previous pipeline intact and drawing, which is the behavior you want
-from hot reload anyway.
-
-**Done means.** A forced `create_graphics_pipeline` failure during reload
-leaves the old pipeline live and rendering, with no validation complaints and
-no entry orphaned in `old_pipelines`.
+Hot reload is now a runtime setting (`RendererConfig::shader_hot_reload`,
+`VKR_SHADER_HOT_RELOAD`) rather than debug-only, making safe failure recovery
+important outside debug builds as well.
 
 ## 4. Duplicate struct names across shared slang modules resolve by silent last-write-wins
 
