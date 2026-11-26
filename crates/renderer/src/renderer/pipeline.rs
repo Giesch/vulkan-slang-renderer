@@ -184,7 +184,6 @@ impl PipelineStorage {
         self.0[index.raw()].as_ref().unwrap()
     }
 
-    #[cfg(debug_assertions)] // used only during hot reload
     pub fn get_mut_by_index(&mut self, index: GraphicsPipelineIndex) -> &mut RendererPipeline {
         self.0[index.raw()].as_mut().unwrap()
     }
@@ -208,7 +207,7 @@ pub(super) struct RendererPipeline {
 
     pub shader: Box<dyn ShaderAtlasEntry>,
 
-    #[cfg_attr(not(debug_assertions), expect(unused))] // used only during hot reload
+    /// kept so a hot reload rebuilds with the state the pipeline was created with
     pub raster_state: RasterState,
 }
 
@@ -453,7 +452,6 @@ impl ComputePipelineStorage {
         self.0[index.raw()].as_ref().unwrap()
     }
 
-    #[cfg(debug_assertions)]
     pub fn get_mut_by_index(
         &mut self,
         index: ComputePipelineIndex,
