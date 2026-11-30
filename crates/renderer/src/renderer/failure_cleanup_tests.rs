@@ -14,8 +14,8 @@ use super::{
     ComputeShaderPipelineLayout, RasterState, ShaderPipelineLayout, VkCreate as _,
     create_compute_vk_pipeline, create_graphics_pipeline, destroy_created_pipelines,
 };
-use crate::shaders::atlas::PrecompiledShader;
 use crate::shaders::json::{ReflectedDescriptorSetLayout, ReflectedPipelineLayout};
+use crate::shaders::runtime::PrecompiledShader;
 
 const INJECTED_ERROR: vk::Result = vk::Result::ERROR_OUT_OF_DEVICE_MEMORY;
 

@@ -171,6 +171,30 @@ path = "cases/positive/vertex_pulling.rs"
 name = "negative_graphics_config_for_indirect_shader"
 path = "cases/negative/graphics_config_for_indirect_shader.rs"
 [[bin]]
+name = "negative_builder_relabels_draw_kind"
+path = "cases/negative/builder_relabels_draw_kind.rs"
+[[bin]]
+name = "negative_builder_relabels_push_slot"
+path = "cases/negative/builder_relabels_push_slot.rs"
+[[bin]]
+name = "negative_dynamic_push_in_typed_graph"
+path = "cases/negative/dynamic_push_in_typed_graph.rs"
+[[bin]]
+name = "negative_dynamic_push_in_dyn_draw_node"
+path = "cases/negative/dynamic_push_in_dyn_draw_node.rs"
+[[bin]]
+name = "negative_dynamic_push_in_frame_renderer"
+path = "cases/negative/dynamic_push_in_frame_renderer.rs"
+[[bin]]
+name = "positive_dynamic_push_plain_pipeline"
+path = "cases/positive/dynamic_push_plain_pipeline.rs"
+[[bin]]
+name = "negative_external_push_slot_impl"
+path = "cases/negative/external_push_slot_impl.rs"
+[[bin]]
+name = "negative_dynamic_push_in_picking"
+path = "cases/negative/dynamic_push_in_picking.rs"
+[[bin]]
 name = "negative_graphics_key_from_indirect_handle"
 path = "cases/negative/graphics_key_from_indirect_handle.rs"
 [[bin]]

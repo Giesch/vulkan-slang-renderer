@@ -12,6 +12,7 @@ use crate::json::*;
 /// its element struct's fields.
 type GlobalParameterErrors = (
     UnsupportedGlobalParameter,
+    InvalidParameterBlock,
     InvalidPushConstantBlock,
     FieldOutsideUniformLayout,
     UnexpectedVectorBinding,
@@ -147,6 +148,8 @@ pub fn reflect_entry_points(
         eros::bail!(missing(ShaderStage::Fragment));
     };
 
+    require_one_parameter_block(&global_parameters).union()?;
+
     let entry_points = VertFragEntryPoints {
         vertex_entry_point,
         fragment_entry_point,
@@ -160,8 +163,24 @@ pub fn reflect_entry_points(
     Ok(parameters)
 }
 
-/// Reflects the shader's global parameters: any number of `ParameterBlock<T>`
-/// globals, plus at most one `[[vk::push_constant]] ConstantBuffer<T>` block.
+fn require_one_parameter_block(
+    global_parameters: &[GlobalParameter],
+) -> Result<(), InvalidParameterBlock> {
+    let count = global_parameters
+        .iter()
+        .filter(|parameter| matches!(parameter, GlobalParameter::ParameterBlock(_)))
+        .count();
+
+    if count != 1 {
+        return Err(InvalidParameterBlock::Count { count });
+    }
+
+    Ok(())
+}
+
+/// Reflects the shader's global parameters: `ParameterBlock<T>` globals with at
+/// least one field, plus at most one `[[vk::push_constant]] ConstantBuffer<T>`
+/// block. [`require_one_parameter_block`] checks the block count afterwards.
 fn reflect_global_parameters(
     program_layout: &slang::reflection::Shader,
 ) -> eros::Result<Vec<GlobalParameter>, GlobalParameterErrors> {
@@ -226,6 +245,13 @@ fn reflect_global_parameters(
                 element_type,
             })
         } else {
+            if element_type.fields.is_empty() {
+                eros::bail!(InvalidParameterBlock::Empty {
+                    parameter_name,
+                    type_name: element_type.type_name,
+                });
+            }
+
             GlobalParameter::ParameterBlock(ParameterBlockGlobalParameter {
                 parameter_name,
                 element_type,
@@ -945,6 +971,8 @@ pub fn reflect_compute_entry_point(
         });
     };
 
+    require_one_parameter_block(&global_parameters).union()?;
+
     Ok(ComputeParameters {
         global_parameters,
         compute_entry_point,
@@ -993,6 +1021,27 @@ fn param_binding(param: &slang::reflection::VariableLayout) -> Option<Binding> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn require_one_parameter_block_rejects_zero_or_multiple_blocks() {
+        let reflection: ReflectionJson =
+            serde_json::from_str(include_str!("../fixtures/basic_triangle.json")).unwrap();
+        require_one_parameter_block(&reflection.global_parameters).unwrap();
+
+        assert!(matches!(
+            require_one_parameter_block(&[]),
+            Err(InvalidParameterBlock::Count { count: 0 })
+        ));
+
+        let blocks = [
+            reflection.global_parameters[0].clone(),
+            reflection.global_parameters[0].clone(),
+        ];
+        assert!(matches!(
+            require_one_parameter_block(&blocks),
+            Err(InvalidParameterBlock::Count { count: 2 })
+        ));
+    }
 
     #[test]
     fn vec4_array_elements_are_accepted() {

@@ -35,7 +35,7 @@ Each entry states what's wrong, why it's tolerable today, and what "done" means.
 - **8.** [The `fixtures/shaders` corpus is hand-maintained copies of example shaders](#8-the-fixturesshaders-corpus-is-hand-maintained-copies-of-example-shaders) — **open, scope changed**: consolidated from 14 to 9 files, with 3 already drifted; touches Rust, branching, Roc, and CLI tests
 - **12.** [The sweep's fixed timeout fails the two pipeline-heaviest examples on a GPU-less box](#12-the-sweeps-fixed-timeout-fails-the-two-pipeline-heaviest-examples-on-a-gpu-less-box) — **open, remeasure needed**: `watercolor` dropped from 21 to 11 pipelines and sweep always pins lavapipe, but fixed budgets and ambiguous signal diagnostics remain
 - **13.** [The engine cannot screenshot itself, so the gate for validation-invisible bugs is external tooling](#13-the-engine-cannot-screenshot-itself-so-the-gate-for-validation-invisible-bugs-is-external-tooling) — **open**: sweep now checks typed compute readback, but F12 and frame-N color PNG capture remain unimplemented
-- **14.** [Multiple `ParameterBlock` globals are supported end-to-end but never exercised](#14-multiple-parameterblock-globals-are-supported-end-to-end-but-never-exercised) — **open**: multi-block path still untested; ordering checks must verify binding identity across all three resource kinds, not just counts
+- **14.** [Multiple `ParameterBlock` globals are supported end-to-end but never exercised](#14-multiple-parameterblock-globals-are-supported-end-to-end-but-never-exercised) — **open, scope changed**: reflection now requires one non-empty `ParameterBlock<T>` (`require_one_parameter_block`), leaving multi-set code in codegen and direct pipeline creation unreachable; `validate_pipeline_resources` checks per-kind counts but not cross-block ordering
 - **15.** [`Game::draw` takes `&mut self`, so a frame-scoped GPU address can be stashed across frames](#15-gamedraw-takes-mut-self-so-a-frame-scoped-gpu-address-can-be-stashed-across-frames) — **partially resolved**: singleton buffers give static data stable addresses, while per-frame ring addresses remain cacheable and undocumented
 - **16.** [Typed device-address minting is split across two layers](#16-typed-device-address-minting-is-split-across-two-layers) — **open, cross-crate scope**: `Addr` types moved to `mltrs-render-graph` with `pub from_raw`, and graph/readback paths also mint addresses
 - **17.** [Picking is a second rendering path rather than a pass, so every new capability must be re-implemented or refused](#17-picking-is-a-second-rendering-path-rather-than-a-pass-so-every-new-capability-must-be-re-implemented-or-refused) — **partially resolved**: `NoPush` is type-checked and render-graph exposes `picking()`, but lowering still feeds the bespoke recorder and `gpu_picking` stays legacy
@@ -48,9 +48,11 @@ Each entry states what's wrong, why it's tolerable today, and what "done" means.
 
 ## 1. Vulkan objects leak when an init function fails partway
 
-> **Current status: Partially resolved.** Debug interface checks in
-> `init_pipeline` and vertex pulling retired the old `vertex_config` and
-> combined `create_mesh` repros, and pipeline, layout, hot-reload, and
+> **Current status: Partially resolved.** `RuntimeShader` /
+> `RuntimeComputeShader` import validation, `validate_pipeline_resources`
+> (checking descriptor counts and per-frame uniform buffer sizes before any
+> Vulkan object is created), and vertex pulling retired the old `vertex_config`
+> and combined `create_mesh` repros, and pipeline, layout, hot-reload, and
 > bindless-heap creation are now guarded with `std::mem::DropGuard` (MSRV
 > 1.100) using disjoint field borrows (`let device = &self.device;`) and shared
 > teardown helpers (`destroy_pipeline_layout_objects`,
@@ -773,16 +775,23 @@ looked.
 
 ## 14. Multiple `ParameterBlock` globals are supported end-to-end but never exercised
 
-> **Current status (`main` `a5c9fa3`): Still open.** Tracked shaders and fixtures
-> still declare at most one `ParameterBlock<...>`. In `create_descriptor_sets`
-> ([`renderer.rs:4640-4760`](../crates/renderer/src/renderer.rs#L4640-L4760)),
-> three per-kind indices (uniform buffers, textures, storage images) span sets;
-> short slices already panic and end-count assertions catch surplus entries but
-> cannot detect same-kind ordering swaps across blocks, so pair the two-block
-> alignment fixture
+> **Current status: Still open, scope changed.** Reflection now enforces
+> exactly one non-empty `ParameterBlock<T>` global per entry-point shader via
+> `require_one_parameter_block`
+> ([`parameters.rs`](../crates/slang-reflection/src/reflection/parameters.rs)),
+> and `crates/render-graph` models a single uniform slot per pipeline, leaving
+> the multi-set machinery in codegen (`crates/cli`) and direct pipeline
+> creation (`crates/renderer`) unreachable until `require_one_parameter_block`
+> is relaxed. `validate_pipeline_resources`
+> ([`renderer.rs`](../crates/renderer/src/renderer.rs)) now rejects mismatched
+> per-kind descriptor counts and undersized uniform buffers before Vulkan
+> allocation, while `create_descriptor_sets` still spans sets with three
+> per-kind indices (uniform buffers, textures, storage images) where same-kind
+> ordering swaps across blocks would still bind without error — so any future
+> two-block alignment fixture
 > ([`build_tasks.rs:3072-3159`](../crates/cli/src/build_tasks.rs#L3072-L3159))
-> with binding-identity or distinguishable-resource checks. Historical entry
-> follows.
+> must both relax `require_one_parameter_block` and verify binding identity or
+> distinguishable resources rather than counts alone. Historical entry follows.
 
 **The problem.** Reflection accepts any number of `ParameterBlock<T>` globals
 per shader, and the whole pipeline behind that is deliberately multi-set aware —
@@ -1264,17 +1273,19 @@ direct-offset packing backed by layout tests.
 
 ## 24. Runtime flag for dev-time bounds and resource validation in prebuilt hosts
 
-> **Current status (`main` `a5c9fa3`, updated for runtime config): Still open,
-> scope changed.** `validate_indices` already implements the bounds scan
+> **Current status (`main` `a5c9fa3`, updated for runtime config and typed
+> shader witnesses): Still open, scope changed.** `validate_indices` already
+> implements the bounds scan
 > ([`index_buffer.rs:92-122`](../crates/renderer/src/renderer/index_buffer.rs#L92-L122)),
-> but `create_index_buffer` still hardcodes `cfg!(debug_assertions)` (alongside
-> `#[cfg(debug_assertions)]` on `PipelineConfig::validate_shader_interface` in
-> [`renderer.rs`](../crates/renderer/src/renderer.rs)), and `EnvConfig` lacks a
-> runtime dev-validation switch for the prebuilt release `roc-platform` host —
-> though `EnvConfig` ([`env_config.rs`](../crates/renderer/src/env_config.rs))
-> now establishes the `cfg!(debug_assertions)`-defaulted runtime override
-> pattern with `VKR_SHADER_HOT_RELOAD` / `RendererConfig::shader_hot_reload`.
-> The `RenderGraphValidate.roc` fallback below does not exist today (Rust
+> and shader-interface / pipeline-resource checks now run unconditionally via
+> `RuntimeShader` / `RuntimeComputeShader` and `validate_pipeline_resources`,
+> but `create_index_buffer` still hardcodes `cfg!(debug_assertions)` and
+> `EnvConfig` lacks a runtime dev-validation switch for the prebuilt release
+> `roc-platform` host — though `EnvConfig`
+> ([`env_config.rs`](../crates/renderer/src/env_config.rs)) now establishes the
+> `cfg!(debug_assertions)`-defaulted runtime override pattern with
+> `VKR_SHADER_HOT_RELOAD` / `RendererConfig::shader_hot_reload`. The
+> `RenderGraphValidate.roc` fallback below does not exist today (Rust
 > `BasicTriangle` owns the hardcoded `[0, 1, 2]` indices at
 > [`roc-platform/src/game.rs:45-52`](../roc-platform/src/game.rs#L45-L52));
 > verify the runtime flag via a controlled invalid-input fixture until Roc

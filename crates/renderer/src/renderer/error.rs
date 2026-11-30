@@ -189,6 +189,59 @@ pub enum InvalidShaderInterface {
     },
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum PipelineResourceRejected {
+    #[error(
+        "pipeline for {shader}: the shader declares {expected} uniform buffer descriptor(s), \
+         but the config supplies {actual} uniform buffer(s)"
+    )]
+    UniformBufferCount {
+        shader: String,
+        expected: usize,
+        actual: usize,
+    },
+    #[error(
+        "pipeline for {shader}: the shader declares {expected} texture descriptor(s), \
+         but the config supplies {actual} texture(s)"
+    )]
+    TextureCount {
+        shader: String,
+        expected: usize,
+        actual: usize,
+    },
+    #[error(
+        "pipeline for {shader}: the shader declares {expected} storage image descriptor(s), \
+         but the config supplies {actual} storage image(s)"
+    )]
+    StorageImageCount {
+        shader: String,
+        expected: usize,
+        actual: usize,
+    },
+    #[error(
+        "pipeline for {shader}: uniform buffer {index} (binding {binding}) holds \
+         {actual} byte(s) in flight frame {frame}, but the shader reads {expected} byte(s)"
+    )]
+    UniformBufferSize {
+        shader: String,
+        index: usize,
+        binding: u32,
+        frame: usize,
+        actual: u64,
+        expected: u64,
+    },
+    #[error(
+        "picking pipeline for {shader}: the config supplies {texture_count} texture(s) \
+         and {storage_image_count} storage image(s), but picking pipelines bind no descriptor \
+         textures or storage images; sample through a bindless Sampler2D.Handle field instead"
+    )]
+    PickingDescriptorImages {
+        shader: String,
+        texture_count: usize,
+        storage_image_count: usize,
+    },
+}
+
 /// The reflected bindless heap set index does not directly follow the reflected sets.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error(
@@ -230,6 +283,15 @@ pub type PipelineLayoutErrors = (
 /// occur only in debug builds.
 pub type PipelineErrors = (
     InvalidShaderInterface,
+    PipelineResourceRejected,
+    ShaderSourceCompileFailed,
+    std::io::Error,
+    BindlessHeapSetGap,
+    vk::Result,
+);
+
+pub type ComputePipelineErrors = (
+    PipelineResourceRejected,
     ShaderSourceCompileFailed,
     std::io::Error,
     BindlessHeapSetGap,
