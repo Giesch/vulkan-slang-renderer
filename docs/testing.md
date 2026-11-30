@@ -172,9 +172,9 @@ modules, with typecheck failures for render graph misuse (see
 compiler is a failure, not a skip. Generation itself never invokes Roc. Roc
 shader codegen was verified locally with `release-fast-42fbc4b0` and, after
 changing test app headers to relative platform paths, `release-fast-89d9ea97`.
-Compatibility with the platform's recorded
-`release-fast-62a50c46` host-glue compiler and CI nightly
-`nightly-2026-09-22-e494788` remains unverified. The CI compiler is selected by
+It also passes locally with the platform's recorded host-glue compiler,
+`release-fast-51a69dc7`. Compatibility with CI nightly
+`nightly-2026-11-26-890d6c8` remains unverified. The CI compiler is selected by
 `roc-platform/ci/roc_nightly.txt`; it is separate from the compiler provenance
 of committed host glue described in `roc-platform/README.md`. This gate does
 not change the CI pin or regenerate that host glue.
