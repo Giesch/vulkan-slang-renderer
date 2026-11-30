@@ -30,7 +30,7 @@ Each entry states what's wrong, why it's tolerable today, and what "done" means.
 11. [Vendored slang modules conflate engine API with example-shared conveniences](#11-vendored-slang-modules-conflate-engine-api-with-example-shared-conveniences) — public API surface wider than intended, and no mechanism for the modules actually being duplicated (one has already drifted)
 12. [The sweep's fixed timeout fails the two pipeline-heaviest examples on a GPU-less box](#12-the-sweeps-fixed-timeout-fails-the-two-pipeline-heaviest-examples-on-a-gpu-less-box) — **false red** on slow lavapipe hosts, and one of its two spellings accuses §1
 13. [The engine cannot screenshot itself, so the gate for validation-invisible bugs is external tooling](#13-the-engine-cannot-screenshot-itself-so-the-gate-for-validation-invisible-bugs-is-external-tooling) — compute readback exists, but pixel capture still depends on the desktop environment
-14. [Multiple `ParameterBlock` globals are supported end-to-end but never exercised](#14-multiple-parameterblock-globals-are-supported-end-to-end-but-never-exercised) — untested path, an ordering contract held together by a comment; `crates/render-graph` is single-block
+14. [Multiple `ParameterBlock` globals are rejected by reflection, so the multi-set code is unreachable](#14-multiple-parameterblock-globals-are-rejected-by-reflection-so-the-multi-set-code-is-unreachable) — untested path, an ordering contract held together by a comment; `crates/render-graph` is single-block
 15. [`Game::draw` takes `&mut self`, so a frame-scoped GPU address can be stashed across frames](#15-gamedraw-takes-mut-self-so-a-frame-scoped-gpu-address-can-be-stashed-across-frames) — partly done — singleton buffers and 13 graph examples avoid it; ringed direct-path addresses still unprotected
 16. [Typed device-address minting is split across two layers](#16-typed-device-address-minting-is-split-across-two-layers--superseded) — **superseded**
 17. [Picking is a second rendering path rather than a pass, so every new capability must be re-implemented or refused](#17-picking-is-a-second-rendering-path-rather-than-a-pass-so-every-new-capability-must-be-re-implemented-or-refused) — recurring per-feature carve-outs mirrored into `crates/render-graph` until offscreen passes land
@@ -69,9 +69,10 @@ bumped in `01aeae5`) and added the shared teardown helpers
   `Renderer::create_picking_pipeline` guard `pipeline_layout`, `pipeline`, and
   `descriptor_pool` until ownership transfers to the returned struct. (The old
   `vertex_config` match in `init_pipeline` was also removed when vertex pulling
-  landed in `d7f27eb`/`a4f1175`; debug-only `validate_shader_interface` runs
-  before any Vulkan object is created. `create_picking_pipeline`'s lazy
-  `PickingResources::init` still has its own unguarded steps below.)
+  landed in `d7f27eb`/`a4f1175`; `validate_pipeline_resources` checks descriptor
+  counts and uniform buffer sizes before any Vulkan object is created.
+  `create_picking_pipeline`'s lazy `PickingResources::init` still has its own
+  unguarded steps below.)
 - `create_graphics_pipeline` and `create_compute_vk_pipeline` guard their
   temporary `vk::ShaderModule`s on both success and failure and destroy any
   non-null pipelines returned from a failed batch create.
@@ -702,16 +703,17 @@ graphics, compute, shared module, cross-module import, and BDA pointers
 
 ## 9. `pipeline_config` consumes the atlas entry, so a shader can build only one pipeline — **done**
 
-Fixed in commit `9353862` using option (a), `&self` + `Clone`.
-`pipeline_config` in both `crates/cli/templates/shader_atlas_entry.rs.askama`
-and `crates/cli/templates/shader_compute_entry.rs.askama` now takes `&self` and
-boxes `self.clone()`; `Clone` is derived on the generated entry struct, on
+Fixed in commit `9353862` using option (a), `&self` + `Clone`. `pipeline_config`
+in both `crates/cli/templates/shader_atlas_entry.rs.askama` and
+`crates/cli/templates/shader_compute_entry.rs.askama` took `&self` and boxed
+`self.clone()`; `Clone` was derived on the generated entry struct, on
 `ReflectionJson` / `ComputeReflectionJson` and their `parameters` and
 `pipeline_builders` submodules (moved into `crates/slang-reflection/src/json.rs`
 in `e72b6a4`, re-exported from `crates/renderer/src/shaders/json.rs`), and on
-the `crates/cli/fixtures/check_crate/src/shaders/json.rs` stubs. The lifetime
-`'a` is spelled out by `config_return_type` in `crates/cli/src/build_tasks.rs`
-so elision does not tie the returned config to `&self` instead of `Resources<'a>`.
+the since-removed `crates/cli/fixtures/check_crate/src/shaders/json.rs` stubs.
+The lifetime `'a` is spelled out by `config_return_type` in
+`crates/cli/src/build_tasks.rs` so elision does not tie the returned config to
+`&self` instead of `Resources<'a>`.
 
 `watercolor` dropped all 17 `ShaderAtlas::init()` repeats and the comment
 explaining them (its parity pipelines were later collapsed in `79ce02b` and
@@ -721,10 +723,11 @@ explaining them (its parity pipelines were later collapsed in `79ce02b` and
 
 Option (b) (`Box` → `Arc` across `PipelineConfig`, `ComputePipelineConfig`,
 `RendererPipeline`, and `ComputeRendererPipeline` in
-`crates/renderer/src/renderer/pipeline.rs`) was not taken and remains available
-as a pure renderer-side refactor if per-pipeline copies of reflection JSON ever
-matter. Option (a) was preferred because it was template-local and unblocked all
-call sites without changing the atlas entry's shape.
+`crates/renderer/src/renderer/pipeline.rs`) was not taken then; PR #48 later
+replaced the boxed entries with `Arc`-backed `RuntimeShader<K, P>` and
+`RuntimeComputeShader<P>`, so pipelines built from the same shader share its
+SPIR-V and reflection. Option (a) was preferred because it was template-local
+and unblocked all call sites without changing the atlas entry's shape.
 
 When `9353862` landed, hot reload (the consumer keeping the boxed entry alive
 for the pipeline's lifetime) was verified headlessly on both reload paths by
@@ -1144,16 +1147,18 @@ a pointer at the engine feature, and the next phase that needs a visual A/B
 produces artifacts a reviewer can open rather than a paragraph asserting someone
 looked.
 
-## 14. Multiple `ParameterBlock` globals are supported end-to-end but never exercised
+## 14. Multiple `ParameterBlock` globals are rejected by reflection, so the multi-set code is unreachable
 
-**The problem.** Reflection (`crates/slang-reflection`), codegen
-(`crates/cli`), and the Vulkan renderer (`crates/renderer`) all accept any
-number of `ParameterBlock<T>` globals per shader and are deliberately multi-set
-aware — yet **no shader in the workspace declares more than one**. Counted
-across `examples/*/shaders/source/` (31 shaders), `crates/cli/fixtures/` (36
-shaders), `crates/renderer/fixtures/` (10 shaders), and `roc-platform/` (2
-shaders): the maximum is 1. So the N-block path has never run in a test, a
-snapshot, or a sweep, and nothing in CI would notice if it broke.
+**The problem.** Codegen (`crates/cli`) and the Vulkan renderer
+(`crates/renderer`) are deliberately multi-set aware, but reflection
+(`crates/slang-reflection`) rejects any entry-point shader that does not declare
+exactly one `ParameterBlock<T>` global (`require_one_parameter_block` in
+`crates/slang-reflection/src/reflection/parameters.rs`, added in PR #48). **No
+shader in the workspace declares more than one**. Counted across
+`examples/*/shaders/source/` (31 shaders), `crates/cli/fixtures/` (36 shaders),
+`crates/renderer/fixtures/` (10 shaders), and `roc-platform/` (2 shaders): the
+maximum is 1. So the N-block path has never run in a test, a snapshot, or a
+sweep, and nothing in CI would notice if it broke.
 
 Note also that since `crates/render-graph` landed, multi-block support is no
 longer end-to-end across the graph-driven path: `ComputeNode`, `DrawNode`,
@@ -1161,8 +1166,8 @@ longer end-to-end across the graph-driven path: `ComputeNode`, `DrawNode`,
 `runtime/dynamic.rs`) each take a single `UniformSlot<S>`, and the lowered
 `GraphDesc` (`PipelineDecl.params`, `DispatchDesc.uniform`, `DrawDesc.uniform`
 in `crates/render-graph/src/runtime/desc.rs`) models one uniform block per
-pipeline and command. Multi-block support stops at reflection, codegen, and
-direct pipeline creation.
+pipeline and command. Multi-block handling remains only in codegen and direct
+pipeline creation.
 
 It is not vestigial at those layers. An earlier direct probe (throwaway test
 when this entry was written, two sibling blocks each holding a `float4` and a
@@ -1233,12 +1238,15 @@ already works. Not recommended.
 1. An alignment fixture with two blocks, each carrying a texture and distinct
    field layouts. `alignment_tests` discovers fixtures automatically, snapshots
    the two-set reflection, and `cargo check`s the generated `Resources` against
-   `crates/cli/fixtures/check_crate` — this pins the codegen half, including
-   the flat-vector ordering, for the price of one `.slang` file.
+   `crates/cli/fixtures/check_crate` — this pins the codegen half, including the
+   flat-vector ordering, for the price of one `.slang` file. Relax
+   `require_one_parameter_block` first; until then a two-block fixture fails to
+   compile.
 2. Write the ordering contract down where it can be checked: a debug assert in
-   `create_descriptor_sets` that each per-kind index lands exactly at the end
-   of its slice once every set is walked. A miscount currently writes the wrong
-   resource into a descriptor with no validation error at all.
+   `create_descriptor_sets` that each per-kind index lands exactly at the end of
+   its slice once every set is walked. `validate_pipeline_resources` rejects a
+   config whose per-kind counts differ from the layout, but misordered resources
+   still bind without error.
 3. Only if an example ever wants it: a real multi-block example, which is what
    would actually exercise the renderer half under `just sweep` (and would also
    require extending `crates/render-graph` beyond one `UniformSlot<S>` per node
@@ -1540,17 +1548,19 @@ vertex interfaces (`TypedVertex<V>`, `RuntimeVertex`, `NoVertex`,
 `GraphicsPipelineHandle`, `PipelineConfigBuilder::build_indexed_bytes`) as
 Phase 1 of [`vertex_input_and_mesh_binding.md`](vertex_input_and_mesh_binding.md).
 
-PR #46 (`49d56cc` — commits `3efeec6`, `d7f27eb`, `a4f1175`, and `df86dc9`)
-then removed fixed-function Vulkan vertex input altogether in favor of BDA
-vertex pulling plus untyped hardware index buffers (`IndexBufferHandle`).
+PR #46 (`49d56cc` — commits `3efeec6`, `d7f27eb`, `a4f1175`, and `df86dc9`) then
+removed fixed-function Vulkan vertex input altogether in favor of BDA vertex
+pulling plus untyped hardware index buffers (`IndexBufferHandle`).
 `VertexDescription`, `TypedVertex`, `RuntimeVertex`, `NoVertex`, `MeshHandle`,
-`GraphicsPipelineHandle`, `PipelineConfigBuilder`, and
-`crates/renderer/src/renderer/vertex_description.rs` are gone; all graphics
-pipelines use an empty vertex input state and return unified
-`PipelineHandle<K, P>` (`Graphics` or `GraphicsIndirect`), and all examples plus
-`roc-platform/src/game.rs` are migrated. That also superseded the planned
-Phase 2 independent mesh binding, since shaders now pull vertices through
-address bindings and indexed draws bind an `IndexBufferHandle` at draw time.
+`GraphicsPipelineHandle`, the original `PipelineConfigBuilder`, and
+`crates/renderer/src/renderer/vertex_description.rs` are gone (PR #48 reuses the
+name `PipelineConfigBuilder` for the builder called by generated
+`pipeline_config`); all graphics pipelines use an empty vertex input state and
+return unified `PipelineHandle<K, P>` (`Graphics` or `GraphicsIndirect`), and
+all examples plus `roc-platform/src/game.rs` are migrated. That also superseded
+the planned Phase 2 independent mesh binding, since shaders now pull vertices
+through address bindings and indexed draws bind an `IndexBufferHandle` at draw
+time.
 
 ## 21. A vertex struct with no attribute fields becomes a zero-stride indexed input — **superseded**
 

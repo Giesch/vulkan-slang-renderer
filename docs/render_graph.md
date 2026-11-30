@@ -102,12 +102,38 @@ draw-call kind, decided by the shader:
 
 Compute pipelines are `PipelineHandle<Compute, P>`. The handle's fields are
 private, so a handle cannot be built or relabeled outside the renderer.
-Generated Rust code calls hidden `PipelineConfig::from_generated` or
-`ComputePipelineConfig::from_generated`, using the graphics draw-call kind `K`
-that codegen chose from reflection. Only debug builds re-check the vertex
-interface at pipeline creation, before anything is allocated: a vertex struct
-parameter is rejected, and `SV_DrawIndex` must be read exactly when `K` is
-`GraphicsIndirect`.
+
+`P` is a sealed `PushSlot`:
+
+| Push slot | Shader must declare | Accepted by |
+| --- | --- | --- |
+| `NoPush` | no push constant block | typed graphs, `DynDrawNode`, `FrameRenderer`, plain-data graphs |
+| `PushBlock<B>` | one push block of `size_of::<B>()` bytes | typed graphs, `FrameRenderer`, plain-data graphs |
+| `DynamicPush` | zero or one push block (payload checked per frame on submission) | plain-data graphs (`PlainPipeline`) only |
+
+Every pipeline config holds an `Arc`-backed shader witness from
+`shaders::runtime`: `RuntimeShader<K, P>` for graphics or
+`RuntimeComputeShader<P>` for compute.
+`RuntimeShader::<K, P>::new(reflection_json, vertex_spv, fragment_spv)`
+validates the shader once at import, rejecting malformed JSON, invalid or
+misaligned SPIR-V, vertex struct parameters, an `SV_DrawIndex` mismatch with
+`K`, or a push constant range mismatch with `P`.
+`RuntimeComputeShader::<P>::new(reflection_json, compute_spv)` runs the JSON,
+SPIR-V, and push checks. Generated `Shader::init()` imports the shader once,
+and `pipeline_config()` clones it into `PipelineConfigBuilder<K, P>` or
+`ComputePipelineConfigBuilder<P>`, whose `build()` preserves `K` and `P` so a
+builder cannot relabel either parameter.
+
+Before allocating any Vulkan object, pipeline creation checks the config's
+resources against the reflected descriptor set layouts: uniform buffer,
+texture, and storage image counts must match, and every flight frame of each
+uniform buffer must be at least the reflected uniform size. Picking pipelines
+bind no descriptor textures or storage images; picking shaders sample through
+bindless handles.
+
+Reflection requires every entry-point shader to declare exactly one
+`ParameterBlock<T>` with at least one field. Shared modules without entry
+points are unaffected.
 
 Vertices live in an ordinary buffer, usually a singleton buffer bound through
 `SingletonSlot::from(&vertices).addr()`. Indexed draws bind an untyped
@@ -347,12 +373,15 @@ length is an execution error before submission. Dynamic nodes lower through
 the same `LowerCtx` and pass the same validation as typed nodes; they carry no
 resource bindings or push block yet. A `Vec<N>` of one node type is a node
 whose frame is a `Vec<N::Frame>` of the same length, checked at execution.
-The host creates the uniform buffer with `create_uniform_buffer_bytes` and
-builds the pipeline config from a `RuntimeShader` (`shaders::runtime`) with
-`PipelineConfig::from_generated`, producing a
+The host creates the uniform buffer with `create_uniform_buffer_bytes` and the
+pipeline from a `RuntimeShader::<Graphics, NoPush>` via
+`PipelineConfigBuilder::build` and `create_pipeline`, yielding a
 `PipelineHandle<Graphics, NoPush>`. Indirect draws have no dynamic form; use
-a plain-data graph. Compute pipelines for plain-data graphs come from a
-`RuntimeComputeShader::new(reflection_json, compute_spv)`.
+a plain-data graph. A plain-data host imports shaders as
+`RuntimeShader::<Graphics, DynamicPush>`,
+`RuntimeShader::<GraphicsIndirect, DynamicPush>`, or
+`RuntimeComputeShader::<DynamicPush>`, and binds the resulting handles with
+`PlainPipeline`.
 
 ### Plain-data graphs
 
