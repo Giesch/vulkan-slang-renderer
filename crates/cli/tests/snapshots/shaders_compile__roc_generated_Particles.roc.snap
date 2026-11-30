@@ -2,7 +2,7 @@
 source: crates/cli/tests/shaders_compile.rs
 expression: text
 ---
-import pf.ShaderReflection exposing [BlockSchema, BufferBinding, ComputeReflection, ComputeShader, ElementPacker, NoPush, PointerAddress, ReadBufferBinding, StructType, UniformSlot, UniformSpec]
+import pf.ShaderReflection exposing [BlockSchema, BufferBinding, ComputeReflection, ComputeShader, ElementPacker, NoPush, PointerAddress, ReadBufferBinding, StructType, UniformSpec]
 
 import Particle
 
@@ -36,7 +36,7 @@ Particles := {}.{
 		packer = { stride: gpu_size, to_bytes }
 
 		schema : BlockSchema(SimParamsData, SimParamsBindings)
-		schema = {
+		schema = BlockSchema.{
 			name: "SimParams",
 			gpu_size: 32,
 			data_size: 4,
@@ -204,16 +204,14 @@ Particles := {}.{
 	}
 
 	sim_params : UniformSpec(SimParamsData, SimParamsBindings)
-	sim_params = {
+	sim_params = UniformSpec.{
 		parameter_name: "simParams",
-		index: 0,
 		schema: SimParams.schema,
 	}
 
 	shader : ComputeShader(
-		{
-			sim_params : UniformSlot(SimParamsData, SimParamsBindings),
-		},
+		SimParamsData,
+		SimParamsBindings,
 		NoPush,
 	)
 	shader = ComputeShader.{
@@ -222,7 +220,7 @@ Particles := {}.{
 		reflection_json,
 		reflection,
 		workgroup_size: reflection.workgroup_size,
-		uniform_slots: |slots| [slots.sim_params.index()],
+		uniform_spec: sim_params,
 		push: NoPush.{},
 	}
 }

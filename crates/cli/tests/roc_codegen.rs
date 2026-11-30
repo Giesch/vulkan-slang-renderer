@@ -84,7 +84,7 @@ fn real_roc_codegen_gate() {
     for name in [
         "roc_shared.shader.slang",
         "roc_blocks.shader.slang",
-        "roc_data.shader.slang",
+        "roc_tint.shader.slang",
         "ownership.shader.slang",
         "ownership_shared.slang",
         "ownership_leaf.slang",
@@ -122,7 +122,7 @@ fn real_roc_codegen_gate() {
         "Particle.roc",
         "Particles.roc",
         "RocBlocks.roc",
-        "RocData.roc",
+        "RocTint.roc",
         "RocShared.roc",
         "ShaderAtlas.roc",
         "VertexPullingFloat3.roc",
@@ -237,31 +237,30 @@ expect List.sublist(local_params.to_bytes(), {{ start: 16, len: 4 }}) == [7, 0, 
         String::from_utf8_lossy(&blocks.stderr)
     );
 
-    // The uniform record and binding wrappers are checked statically.
-    for (name, mismatch) in [
-        ("MissingUniform", "graphics_slots(RocBlocks.shader, {})"),
+    // The uniform slot type, shader kind, and binding wrappers are checked
+    // statically.
+    for (name, mismatch, expected) in [
         (
-            "WrongUniform",
-            "graphics_slots(RocBlocks.shader, { params: UniformSlot.new(0, RocData.tint.schema) })",
-        ),
-        (
-            "ExtraUniform",
-            "graphics_slots(RocData.shader, { tint: UniformSlot.new(0, RocData.tint.schema), params: UniformSlot.new(1, RocBlocks.params.schema) })",
+            "WrongUniformType",
+            "graphics_slot(RocBlocks.shader, UniformSlot.new(0, RocTint.tint.schema))",
+            "0",
         ),
         (
             "IndirectAsDirect",
-            "graphics_slots(VertexPullingFloat3.shader, { params: UniformSlot.new(0, VertexPullingFloat3.params.schema) })",
+            "graphics_slot(VertexPullingFloat3.shader, UniformSlot.new(0, VertexPullingFloat3.params.schema))",
+            "0",
         ),
         (
             "WrongPointee",
             "(VertexPullingFloat3.PullParams.schema.extract_bindings)({ pairs: tail_binding, tails: tail_binding, wides: ImmutableBufferBinding.new(target) })",
+            "[]",
         ),
     ] {
         let negative = generated.join(format!("{name}.roc"));
         fs::write(
             &negative,
             format!(
-                "import pf.ShaderReflection exposing [GraphicsShader, ImmutableBufferBinding, UniformSlot]\nimport RocBlocks\nimport RocData\nimport VertexPullingFloat3\n\n{name} := {{}}\n\ngraphics_slots : GraphicsShader(uniforms, push), uniforms -> List(U32)\ngraphics_slots = |shader, uniforms| (shader.uniform_slots)(uniforms)\n\ntarget = {{ buffer: 0, slot: Current, offset: 0 }}\n\ntail_binding : ImmutableBufferBinding(VertexPullingFloat3.TailVertex)\ntail_binding = ImmutableBufferBinding.new(target)\n\nexpect {mismatch} == []\n"
+                "import pf.ShaderReflection exposing [GraphicsShader, ImmutableBufferBinding, UniformSlot]\nimport RocBlocks\nimport RocTint\nimport VertexPullingFloat3\n\n{name} := {{}}\n\ngraphics_slot : GraphicsShader(data, bindings, push), UniformSlot(data, bindings) -> U32\ngraphics_slot = |_shader, slot| slot.index()\n\ntarget = {{ buffer: 0, slot: Current, offset: 0 }}\n\ntail_binding : ImmutableBufferBinding(VertexPullingFloat3.TailVertex)\ntail_binding = ImmutableBufferBinding.new(target)\n\nexpect {mismatch} == {expected}\n"
             ),
         )
         .unwrap();

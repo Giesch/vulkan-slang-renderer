@@ -324,7 +324,7 @@ ShaderReflection := {}.{
 	## `pack_data` produces exactly `data_size` bytes. A block without data
 	## fields has `data_size` 0 and no `Data` fields, so it lowers with no
 	## data value.
-	BlockSchema(data, bindings) : {
+	BlockSchema(data, bindings) := {
 		name : Str,
 		gpu_size : U32,
 		data_size : U32,
@@ -334,11 +334,9 @@ ShaderReflection := {}.{
 		extract_bindings : bindings -> List((U16, GraphBinding)),
 	}
 
-	## A shader's `ParameterBlock` global: its position among the shader's
-	## parameter blocks, in descriptor-set-layout order, and its schema.
-	UniformSpec(data, bindings) : {
+	## A shader's single `ParameterBlock` global and its schema.
+	UniformSpec(data, bindings) := {
 		parameter_name : Str,
-		index : U32,
 		schema : BlockSchema(data, bindings),
 	}
 
@@ -368,40 +366,39 @@ ShaderReflection := {}.{
 	NoPush := {}
 
 	## A graphics shader drawn with direct vertex-count or indexed draws.
-	## `uniform_slots` maps one `UniformSlot` per parameter block, in a
-	## record named after the parameters, to slot indices in
-	## descriptor-set-layout order.
-	GraphicsShader(uniforms, push) := {
+	## `data` and `bindings` are the split types of its single parameter
+	## block, described by `uniform_spec`.
+	GraphicsShader(data, bindings, push) := {
 		name : Str,
 		vertex_spv : List(U8),
 		fragment_spv : List(U8),
 		reflection_json : Str,
 		reflection : GraphicsReflection,
-		uniform_slots : uniforms -> List(U32),
+		uniform_spec : UniformSpec(data, bindings),
 		push : push,
 	}
 
 	## A graphics shader whose vertex entry point reads `SV_DrawIndex`, drawn
 	## with indexed-indirect draws.
-	GraphicsIndirectShader(uniforms, push) := {
+	GraphicsIndirectShader(data, bindings, push) := {
 		name : Str,
 		vertex_spv : List(U8),
 		fragment_spv : List(U8),
 		reflection_json : Str,
 		reflection : GraphicsReflection,
-		uniform_slots : uniforms -> List(U32),
+		uniform_spec : UniformSpec(data, bindings),
 		push : push,
 	}
 
 	## A compute shader; `workgroup_size` is its threads per workgroup, from
 	## `[numthreads]`.
-	ComputeShader(uniforms, push) := {
+	ComputeShader(data, bindings, push) := {
 		name : Str,
 		compute_spv : List(U8),
 		reflection_json : Str,
 		reflection : ComputeReflection,
 		workgroup_size : { x : U32, y : U32, z : U32 },
-		uniform_slots : uniforms -> List(U32),
+		uniform_spec : UniformSpec(data, bindings),
 		push : push,
 	}
 

@@ -4,10 +4,11 @@ module roc_blocks;
 
 import mltrs;
 
-// Test: Roc render-graph splits for mixed blocks in one shader. `params`
-// mixes float3 data with a pointer and a handle between them, then a tint; `push` is a std430 push block that mixes a pointer, a storage handle,
-// and tail-packed data. The pointees are the std430 float3 shapes.
-// Expected offsets in comments.
+// Test: Roc render-graph splits for a mixed parameter block and push block.
+// `params` interleaves float3/scalar data with buffer pointers and a texture
+// handle; `push` is a std430 push block with a pointer, a storage handle, and
+// tail-packed data. Pointees cover the std430 float3 shapes; pure-data blocks
+// are tested in roc_tint.shader.slang. Expected offsets in comments.
 
 struct PairVertex {
     float3 position; // 0
