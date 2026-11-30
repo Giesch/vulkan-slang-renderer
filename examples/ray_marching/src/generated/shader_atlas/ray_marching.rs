@@ -2,10 +2,6 @@
 
 //! generated from slang shader: ray_marching.shader.slang
 
-use std::ffi::CString;
-use std::io::Cursor;
-
-use ash::util::read_spv;
 use serde::Serialize;
 
 pub use super::mltrs::Projection;
@@ -14,8 +10,7 @@ pub use super::ray_march_camera::RayMarchCamera;
 use mltrs::renderer::gpu_read::GPURead;
 use mltrs::renderer::render_graph::GPUWrite;
 use mltrs::renderer::*;
-use mltrs::shaders::atlas::{PrecompiledShader, PrecompiledShaders, ShaderAtlasEntry};
-use mltrs::shaders::json::{ReflectedPipelineLayout, ReflectionJson};
+use mltrs::shaders::runtime::RuntimeShader;
 
 // glam must be built without its scalar-math feature (GPU layouts need align-16 Vec4)
 const _: () = assert!(std::mem::align_of::<glam::Vec4>() == 16);
@@ -209,19 +204,28 @@ impl GraphBindingSet for RayMarchingParamsInput {
 
 #[derive(Clone)]
 pub struct Shader {
-    pub reflection_json: ReflectionJson,
+    pub shader: RuntimeShader<Graphics, NoPush>,
 }
 
 impl Shader {
     pub fn init() -> Self {
-        let json_str = include_str!(concat!(
+        let reflection_json = include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/shaders/compiled/ray_marching.json"
         ));
+        let vertex_spv = include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/shaders/compiled/ray_marching.vert.spv"
+        ));
+        let fragment_spv = include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/shaders/compiled/ray_marching.frag.spv"
+        ));
 
-        let reflection_json: ReflectionJson = serde_json::from_str(json_str).unwrap();
+        let shader = RuntimeShader::new(reflection_json, vertex_spv, fragment_spv)
+            .expect("generated shader ray_marching failed to import");
 
-        Self { reflection_json }
+        Self { shader }
     }
 
     pub fn pipeline_config<'a>(
@@ -244,81 +248,11 @@ impl Shader {
         ];
 
         PipelineConfigBuilder {
-            shader: Box::new(self.clone()),
+            shader: self.shader.clone(),
             texture_handles,
             uniform_buffer_handles,
             storage_texture_handles,
         }
-        .build_graphics()
-    }
-
-    fn vert_entry_point_name(&self) -> CString {
-        let entry_point = self
-            .reflection_json
-            .vertex_entry_point
-            .entry_point_name
-            .clone();
-
-        CString::new(entry_point).unwrap()
-    }
-
-    fn frag_entry_point_name(&self) -> CString {
-        let entry_point = self
-            .reflection_json
-            .fragment_entry_point
-            .entry_point_name
-            .clone();
-
-        CString::new(entry_point).unwrap()
-    }
-
-    fn vert_spv(&self) -> Vec<u32> {
-        let bytes = include_bytes!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/shaders/compiled/ray_marching.vert.spv"
-        ));
-        let byte_reader = &mut Cursor::new(bytes);
-        read_spv(byte_reader).expect("failed to convert spv byte layout")
-    }
-
-    fn frag_spv(&self) -> Vec<u32> {
-        let bytes = include_bytes!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/shaders/compiled/ray_marching.frag.spv"
-        ));
-        let byte_reader = &mut Cursor::new(bytes);
-        read_spv(byte_reader).expect("failed to convert spv byte layout")
-    }
-}
-
-impl ShaderAtlasEntry for Shader {
-    fn source_file_name(&self) -> &str {
-        &self.reflection_json.source_file_name
-    }
-
-    fn layout_bindings(&self) -> Vec<Vec<LayoutDescription>> {
-        self.reflection_json.layout_bindings()
-    }
-
-    fn precompiled_shaders(&self) -> PrecompiledShaders {
-        let vert = PrecompiledShader {
-            entry_point_name: self.vert_entry_point_name(),
-            spv_bytes: self.vert_spv(),
-        };
-
-        let frag = PrecompiledShader {
-            entry_point_name: self.frag_entry_point_name(),
-            spv_bytes: self.frag_spv(),
-        };
-
-        PrecompiledShaders { vert, frag }
-    }
-
-    fn pipeline_layout(&self) -> &ReflectedPipelineLayout {
-        &self.reflection_json.pipeline_layout
-    }
-
-    fn reflection_json(&self) -> &ReflectionJson {
-        &self.reflection_json
+        .build()
     }
 }

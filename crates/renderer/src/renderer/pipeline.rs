@@ -1,8 +1,11 @@
 use std::marker::PhantomData;
+use std::sync::Arc;
 
 use ash::vk;
 
-use crate::shaders::atlas::{ComputeShaderAtlasEntry, ShaderAtlasEntry};
+use crate::shaders::runtime::{
+    ComputeShaderInner, GraphicsShaderInner, RuntimeComputeShader, RuntimeShader,
+};
 
 use super::gpu_write::PushConstantBlock;
 use super::{
@@ -113,9 +116,44 @@ pub struct NoPush;
 #[derive(Debug)]
 pub struct PushBlock<P: PushConstantBlock>(PhantomData<P>);
 
-/// `P` is the *push slot* — [`NoPush`] or [`PushBlock<B>`] — not the block type
-/// itself. It is erased at the storage boundary: `GraphicsPipelineIndex` stays
-/// untyped and only the handle carries it.
+/// A pipeline whose push constant interface is known only at runtime, for
+/// plain-data hosts. Its handle converts only into the graph keys that
+/// `PlainPipeline` takes; `PlainRenderGraph` and frame submission check its
+/// push payloads. Typed graphs, `DynDrawNode`, and `FrameRenderer` reject it.
+#[derive(Debug)]
+pub struct DynamicPush;
+
+/// The push constant interface a pipeline is built for: [`NoPush`],
+/// [`PushBlock<B>`], or [`DynamicPush`]. Sealed: `RuntimeShader::new` and
+/// `RuntimeComputeShader::new` check the shader against it once, at import.
+pub trait PushSlot: sealed::Sealed {
+    /// The push constant block size the shader must declare: `Some(None)`
+    /// for no block, `Some(Some(bytes))` for exactly one block of `bytes`,
+    /// or `None` when the size is checked per frame instead.
+    const EXPECTED_PUSH_BYTES: Option<Option<u32>>;
+}
+
+impl sealed::Sealed for NoPush {}
+
+impl PushSlot for NoPush {
+    const EXPECTED_PUSH_BYTES: Option<Option<u32>> = Some(None);
+}
+
+impl<B: PushConstantBlock> sealed::Sealed for PushBlock<B> {}
+
+impl<B: PushConstantBlock> PushSlot for PushBlock<B> {
+    const EXPECTED_PUSH_BYTES: Option<Option<u32>> = Some(Some(size_of::<B>() as u32));
+}
+
+impl sealed::Sealed for DynamicPush {}
+
+impl PushSlot for DynamicPush {
+    const EXPECTED_PUSH_BYTES: Option<Option<u32>> = None;
+}
+
+/// `P` is the [`PushSlot`], not the block type itself. It is erased at the
+/// storage boundary: `GraphicsPipelineIndex` stays untyped and only the
+/// handle carries it.
 pub struct PipelineHandle<T, P = NoPush> {
     index: usize,
     _phantom_data: PhantomData<(T, P)>,
@@ -212,7 +250,7 @@ pub(super) struct RendererPipeline {
     pub descriptor_pool: vk::DescriptorPool,
     pub descriptor_sets: Vec<vk::DescriptorSet>,
 
-    pub shader: Box<dyn ShaderAtlasEntry>,
+    pub shader: Arc<GraphicsShaderInner>,
 
     /// kept so a hot reload rebuilds with the state the pipeline was created with
     pub raster_state: RasterState,
@@ -338,64 +376,21 @@ impl RasterState {
 }
 
 /// A complete graphics pipeline config. `K` is the draw-call kind —
-/// [`Graphics`] or [`GraphicsIndirect`] — and is carried through to the
-/// [`PipelineHandle`] that `Renderer::create_pipeline` returns. Vertex data is
-/// not part of the config: the shader pulls it through an address binding,
-/// and indexed draws name their [`super::IndexBufferHandle`] at draw time.
-pub struct PipelineConfig<'t, K: DrawCall, P = NoPush> {
-    pub(super) shader: Box<dyn ShaderAtlasEntry>,
-    _draw_call: PhantomData<K>,
-    _push: PhantomData<P>,
+/// [`Graphics`] or [`GraphicsIndirect`] — and `P` is the [`PushSlot`]; both
+/// are carried through to the [`PipelineHandle`] that
+/// `Renderer::create_pipeline` returns. The [`RuntimeShader<K, P>`] it holds
+/// already agrees with both. Vertex data is not part of the config: the
+/// shader pulls it through an address binding, and indexed draws name their
+/// [`super::IndexBufferHandle`] at draw time.
+pub struct PipelineConfig<'t, K: GraphicsDrawCall, P: PushSlot = NoPush> {
+    pub(super) shader: RuntimeShader<K, P>,
     pub(super) texture_handles: Vec<&'t TextureHandle>,
     pub(super) uniform_buffer_handles: Vec<RawUniformBufferHandle>,
     pub(super) storage_texture_handles: Vec<&'t StorageTextureHandle>,
     pub(super) raster_state: RasterState,
 }
 
-impl<K: GraphicsDrawCall, P> PipelineConfig<'_, K, P> {
-    /// Checks the shader's vertex entry point against the draw-call kind.
-    /// Runs before any GPU allocation, so a rejected config leaks nothing.
-    ///
-    /// A runtime shader's reflection is not checked by codegen, so a vertex
-    /// input struct or a `SV_DrawIndex` mismatch with `K` is caught here.
-    pub(super) fn validate_shader_interface(&self) -> anyhow::Result<()> {
-        let shader_name = self.shader.source_file_name();
-        let vertex_entry_point = &self.shader.reflection_json().vertex_entry_point;
-
-        let struct_parameters = vertex_entry_point.struct_parameter_names();
-        anyhow::ensure!(
-            struct_parameters.is_empty(),
-            "pipeline for {shader_name}: vertex entry point '{}' takes the varying struct \
-             parameter(s) {struct_parameters:?}; vertex input structs are not supported. \
-             Accept `uint vertexId : SV_VertexID` and pull vertices through an \
-             `mltrs::ImmutableAddr<T>`, `mltrs::ReadAddr<T>`, or `mltrs::Addr<T>` binding",
-            vertex_entry_point.entry_point_name,
-        );
-
-        let declares_draw_index = vertex_entry_point.declares_draw_index();
-        anyhow::ensure!(
-            declares_draw_index == K::DECLARES_DRAW_INDEX,
-            "pipeline for {shader_name} was built as {}, but its vertex entry point '{}' {} \
-             SV_DrawIndex; use {} instead",
-            std::any::type_name::<K>(),
-            vertex_entry_point.entry_point_name,
-            if declares_draw_index {
-                "reads"
-            } else {
-                "does not read"
-            },
-            if declares_draw_index {
-                "PipelineConfigBuilder::build_graphics_indirect"
-            } else {
-                "PipelineConfigBuilder::build_graphics"
-            },
-        );
-
-        Ok(())
-    }
-}
-
-impl<K: DrawCall, P> PipelineConfig<'_, K, P> {
+impl<K: GraphicsDrawCall, P: PushSlot> PipelineConfig<'_, K, P> {
     /// Bake this pipeline with explicit fixed-function raster state instead of
     /// [`RasterState::default()`] (which reproduces the renderer's original
     /// hardcoded pipeline).
@@ -406,35 +401,19 @@ impl<K: DrawCall, P> PipelineConfig<'_, K, P> {
     }
 }
 
-/// The fields every graphics pipeline config shares. The terminal method —
-/// [`Self::build_graphics`] or [`Self::build_graphics_indirect`] — decides the
-/// draw-call kind; it must agree with whether the shader reads `SV_DrawIndex`,
-/// which `Renderer::create_pipeline` checks before any GPU allocation.
-pub struct PipelineConfigBuilder<'t> {
-    pub shader: Box<dyn ShaderAtlasEntry>,
+/// Inputs for a graphics pipeline config. `K` and `P` come from `shader` and
+/// are preserved by [`Self::build`].
+pub struct PipelineConfigBuilder<'t, K: GraphicsDrawCall, P: PushSlot = NoPush> {
+    pub shader: RuntimeShader<K, P>,
     pub texture_handles: Vec<&'t TextureHandle>,
     pub uniform_buffer_handles: Vec<RawUniformBufferHandle>,
     pub storage_texture_handles: Vec<&'t StorageTextureHandle>,
 }
 
-impl<'t> PipelineConfigBuilder<'t> {
-    /// Terminal call for a shader drawn with direct vertex-count or indexed
-    /// draws; its vertex entry point must not read `SV_DrawIndex`.
-    pub fn build_graphics<P>(self) -> PipelineConfig<'t, Graphics, P> {
-        self.into_config()
-    }
-
-    /// Terminal call for a shader drawn with indexed-indirect draws; its
-    /// vertex entry point must read `SV_DrawIndex`.
-    pub fn build_graphics_indirect<P>(self) -> PipelineConfig<'t, GraphicsIndirect, P> {
-        self.into_config()
-    }
-
-    fn into_config<K: DrawCall, P>(self) -> PipelineConfig<'t, K, P> {
+impl<'t, K: GraphicsDrawCall, P: PushSlot> PipelineConfigBuilder<'t, K, P> {
+    pub fn build(self) -> PipelineConfig<'t, K, P> {
         PipelineConfig {
             shader: self.shader,
-            _draw_call: PhantomData,
-            _push: PhantomData,
             texture_handles: self.texture_handles,
             uniform_buffer_handles: self.uniform_buffer_handles,
             storage_texture_handles: self.storage_texture_handles,
@@ -450,7 +429,7 @@ pub(super) struct ComputeRendererPipeline {
     pub pipeline: vk::Pipeline,
     pub descriptor_pool: vk::DescriptorPool,
     pub descriptor_sets: Vec<vk::DescriptorSet>,
-    pub shader: Box<dyn ComputeShaderAtlasEntry>,
+    pub shader: Arc<ComputeShaderInner>,
 }
 
 pub(super) struct ComputePipelineStorage(Vec<Option<ComputeRendererPipeline>>);
@@ -496,153 +475,32 @@ impl ComputePipelineStorage {
     }
 }
 
-pub struct ComputePipelineConfig<'t, P = NoPush> {
-    pub(super) shader: Box<dyn ComputeShaderAtlasEntry>,
+/// A complete compute pipeline config. `P` is the [`PushSlot`], carried
+/// through to the [`PipelineHandle`] that `Renderer::create_compute_pipeline`
+/// returns; the [`RuntimeComputeShader<P>`] it holds already agrees with it.
+pub struct ComputePipelineConfig<'t, P: PushSlot = NoPush> {
+    pub(super) shader: RuntimeComputeShader<P>,
     pub(super) texture_handles: Vec<&'t TextureHandle>,
     pub(super) uniform_buffer_handles: Vec<RawUniformBufferHandle>,
     pub(super) storage_texture_handles: Vec<&'t StorageTextureHandle>,
-    _push: PhantomData<P>,
 }
 
-// fields are pub because generated compute atlas entries construct this directly
-pub struct ComputePipelineConfigBuilder<'t> {
-    pub shader: Box<dyn ComputeShaderAtlasEntry>,
+/// Inputs for a compute pipeline config. `P` comes from `shader` and is
+/// preserved by [`Self::build`].
+pub struct ComputePipelineConfigBuilder<'t, P: PushSlot = NoPush> {
+    pub shader: RuntimeComputeShader<P>,
     pub texture_handles: Vec<&'t TextureHandle>,
     pub uniform_buffer_handles: Vec<RawUniformBufferHandle>,
     pub storage_texture_handles: Vec<&'t StorageTextureHandle>,
 }
 
-impl<'t> ComputePipelineConfigBuilder<'t> {
-    pub fn build<P>(self) -> ComputePipelineConfig<'t, P> {
+impl<'t, P: PushSlot> ComputePipelineConfigBuilder<'t, P> {
+    pub fn build(self) -> ComputePipelineConfig<'t, P> {
         ComputePipelineConfig {
             shader: self.shader,
             texture_handles: self.texture_handles,
             uniform_buffer_handles: self.uniform_buffer_handles,
             storage_texture_handles: self.storage_texture_handles,
-            _push: PhantomData,
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    //! `validate_shader_interface` runs at the top of `Renderer::init_pipeline`
-    //! and `create_picking_pipeline`, before anything is allocated, so these
-    //! configs exercise the pre-allocation checks with no GPU.
-
-    use mltrs_slang_reflection::json::{
-        EntryPointParameter, ReflectionJson, ScalarEntryPointParameter, ScalarType,
-        SemanticScalarEntryPointParameter,
-    };
-
-    use super::*;
-    use crate::shaders::runtime::RuntimeShader;
-
-    /// reflection whose vertex stage reads only `SV_VertexID`, pulling its
-    /// vertices through an `ImmutableAddr<Vertex>`
-    const VERTEX_PULLING_REFLECTION: &str =
-        include_str!("../../../slang-reflection/src/fixtures/basic_triangle.json");
-
-    fn spv_module() -> Vec<u8> {
-        // magic number, version, generator, bound, schema
-        [0x0723_0203u32, 0x0001_0000, 0, 1, 0]
-            .iter()
-            .flat_map(|word| word.to_ne_bytes())
-            .collect()
-    }
-
-    fn builder(reflection: &ReflectionJson) -> PipelineConfigBuilder<'static> {
-        let module = spv_module();
-        let reflection = serde_json::to_string(reflection).unwrap();
-
-        PipelineConfigBuilder {
-            shader: Box::new(RuntimeShader::new(&reflection, &module, &module).unwrap()),
-            texture_handles: vec![],
-            uniform_buffer_handles: vec![],
-            storage_texture_handles: vec![],
-        }
-    }
-
-    fn vertex_pulling() -> ReflectionJson {
-        serde_json::from_str(VERTEX_PULLING_REFLECTION).unwrap()
-    }
-
-    /// the vertex-pulling reflection, with `SV_DrawIndex` read as well
-    fn draw_index_reading() -> ReflectionJson {
-        let mut reflection = vertex_pulling();
-        reflection
-            .vertex_entry_point
-            .parameters
-            .push(EntryPointParameter::Scalar(
-                ScalarEntryPointParameter::Semantic(SemanticScalarEntryPointParameter {
-                    parameter_name: "drawIndex".into(),
-                    semantic_name: "SV_DRAWINDEX".into(),
-                    scalar_type: ScalarType::Uint32,
-                }),
-            ));
-
-        reflection
-    }
-
-    /// the vertex-pulling reflection, with the fragment stage's varying struct
-    /// also taken by the vertex stage, as a fixed-function vertex input would be
-    fn vertex_struct_input() -> ReflectionJson {
-        let mut reflection = vertex_pulling();
-        let struct_input = reflection.fragment_entry_point.parameters[0].clone();
-        assert!(matches!(struct_input, EntryPointParameter::Struct(_)));
-        reflection.vertex_entry_point.parameters.push(struct_input);
-
-        reflection
-    }
-
-    fn error_of<K: GraphicsDrawCall, P>(config: &PipelineConfig<'_, K, P>) -> String {
-        match config.validate_shader_interface() {
-            Ok(()) => panic!("the config was accepted"),
-            Err(err) => err.to_string(),
-        }
-    }
-
-    #[test]
-    fn a_graphics_config_for_a_vertex_id_shader_is_accepted() {
-        builder(&vertex_pulling())
-            .build_graphics::<NoPush>()
-            .validate_shader_interface()
-            .unwrap();
-    }
-
-    #[test]
-    fn a_graphics_indirect_config_for_a_draw_index_shader_is_accepted() {
-        builder(&draw_index_reading())
-            .build_graphics_indirect::<NoPush>()
-            .validate_shader_interface()
-            .unwrap();
-    }
-
-    #[test]
-    fn a_graphics_config_for_a_draw_index_shader_is_rejected() {
-        let config = builder(&draw_index_reading()).build_graphics::<NoPush>();
-        let err = error_of(&config);
-        assert!(err.contains("reads SV_DrawIndex"), "{err}");
-        assert!(err.contains("build_graphics_indirect"), "{err}");
-    }
-
-    #[test]
-    fn a_graphics_indirect_config_for_a_vertex_id_shader_is_rejected() {
-        let config = builder(&vertex_pulling()).build_graphics_indirect::<NoPush>();
-        let err = error_of(&config);
-        assert!(err.contains("does not read SV_DrawIndex"), "{err}");
-        assert!(err.contains("build_graphics"), "{err}");
-    }
-
-    #[test]
-    fn a_vertex_struct_input_is_rejected_for_either_kind() {
-        let graphics = builder(&vertex_struct_input()).build_graphics::<NoPush>();
-        let err = error_of(&graphics);
-        assert!(err.contains("fragVertex"), "{err}");
-        assert!(err.contains("SV_VertexID"), "{err}");
-        assert!(err.contains("mltrs::ImmutableAddr<T>"), "{err}");
-
-        let indirect = builder(&vertex_struct_input()).build_graphics_indirect::<NoPush>();
-        assert!(error_of(&indirect).contains("vertex input structs"));
     }
 }
