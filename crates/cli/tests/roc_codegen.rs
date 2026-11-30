@@ -105,6 +105,8 @@ fn real_roc_codegen_gate() {
         "SyntheticReflection.roc",
         "SyntheticConsumer.roc",
         "BlockConsumer.roc",
+        "RenderGraphConsumer.roc",
+        "RenderGraphNegative.roc",
     ] {
         copy_fixture_from("roc_codegen", name, &generated);
     }
@@ -127,6 +129,7 @@ fn real_roc_codegen_gate() {
         "ShaderAtlas.roc",
         "VertexPullingFloat3.roc",
         "SyntheticReflection.roc",
+        "RenderGraphNegative.roc",
     ] {
         run(
             Command::new(roc)
@@ -237,17 +240,100 @@ expect List.sublist(local_params.to_bytes(), {{ start: 16, len: 4 }}) == [7, 0, 
         String::from_utf8_lossy(&blocks.stderr)
     );
 
+    // Render graphs built from generated modules through the platform API.
+    let graphs = roc_test(roc, &generated, &generated.join("RenderGraphConsumer.roc"));
+    assert!(
+        graphs.status.success()
+            && String::from_utf8_lossy(&graphs.stdout).contains("All (19) tests passed"),
+        "{}{}",
+        String::from_utf8_lossy(&graphs.stdout),
+        String::from_utf8_lossy(&graphs.stderr)
+    );
+
+    // Render graph misuse is a type error; `RenderGraphNegative.roc` checking
+    // cleanly above is the positive control each case edits.
+    let control = fs::read_to_string(generated.join("RenderGraphNegative.roc")).unwrap();
+    let control_line =
+        "checked = RenderGraph.draw_indexed(pipe, indices, params, triangle_bindings)";
+    assert!(control.contains(control_line));
+    for (name, misuse) in [
+        (
+            "WrongBufferElement",
+            "RenderGraph.draw_indexed(pipe, indices, params, { vertices: particles.addr() })",
+        ),
+        (
+            "IndirectShaderAsGraphics",
+            "ResourcePlanner.graphics_pipeline(planner4, { name: \"pull\", shader: VertexPullingFloat3.shader, uniform: pull_params, raster })",
+        ),
+        (
+            "MissingPushConstant",
+            "RenderGraph.draw_vertex_count(blocks_pipe, block_params, 3, block_bindings)",
+        ),
+        (
+            "PushOnNoPushPipeline",
+            "RenderGraph.draw_indexed_with_push(pipe, indices, params, triangle_bindings, { data: {}, bindings: {} })",
+        ),
+        (
+            "WrongPipelineUniformType",
+            "ResourcePlanner.graphics_pipeline(planner4, { name: \"triangle\", shader: BasicTriangle.shader, uniform: pull_params, raster })",
+        ),
+        (
+            "WrongCommandUniformType",
+            "RenderGraph.draw_indexed(pipe, indices, pull_params, pull_bindings)",
+        ),
+        (
+            "IndirectArgsNotCommands",
+            "RenderGraph.draw_indexed_indirect(pull_pipe, indices, pull_params, pairs, 0, 1, pull_bindings)",
+        ),
+        (
+            "IndirectOnGraphicsPipeline",
+            "RenderGraph.draw_indexed_indirect(pipe, indices, params, commands, 0, 1, triangle_bindings)",
+        ),
+        (
+            "StencilFieldRemoved",
+            "ResourcePlanner.graphics_pipeline(planner4, { name: \"stencil\", shader: BasicTriangle.shader, uniform: params, raster: { ..raster, stencil: Disabled } })",
+        ),
+    ] {
+        let negative = generated.join(format!("{name}.roc"));
+        fs::write(
+            &negative,
+            control
+                .replace("RenderGraphNegative :=", &format!("{name} :="))
+                .replace(control_line, &format!("checked = {misuse}")),
+        )
+        .unwrap();
+        let checked = Command::new(roc)
+            .arg("check")
+            .arg(format!("--main={}", generated.join("main.roc").display()))
+            .arg(&negative)
+            .current_dir(std::env::temp_dir())
+            .output()
+            .expect("failed to execute roc check");
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&checked.stdout),
+            String::from_utf8_lossy(&checked.stderr)
+        );
+        assert!(
+            !checked.status.success()
+                && text.contains("type mismatch")
+                && text.contains("1 error and 0 warnings"),
+            "{name} should fail to typecheck with exactly one type mismatch:\n{text}"
+        );
+        fs::remove_file(negative).unwrap();
+    }
+
     // The uniform slot type, shader kind, and binding wrappers are checked
     // statically.
     for (name, mismatch, expected) in [
         (
             "WrongUniformType",
-            "graphics_slot(RocBlocks.shader, UniformSlot.new(0, RocTint.tint.schema))",
+            "graphics_slot(RocBlocks.shader, UniformSlot.new(0, RocTint.tint.schema, provenance))",
             "0",
         ),
         (
             "IndirectAsDirect",
-            "graphics_slot(VertexPullingFloat3.shader, UniformSlot.new(0, VertexPullingFloat3.params.schema))",
+            "graphics_slot(VertexPullingFloat3.shader, UniformSlot.new(0, VertexPullingFloat3.params.schema, provenance))",
             "0",
         ),
         (
@@ -260,7 +346,7 @@ expect List.sublist(local_params.to_bytes(), {{ start: 16, len: 4 }}) == [7, 0, 
         fs::write(
             &negative,
             format!(
-                "import pf.ShaderReflection exposing [GraphicsShader, ImmutableBufferBinding, UniformSlot]\nimport RocBlocks\nimport RocTint\nimport VertexPullingFloat3\n\n{name} := {{}}\n\ngraphics_slot : GraphicsShader(data, bindings, push), UniformSlot(data, bindings) -> U32\ngraphics_slot = |_shader, slot| slot.index()\n\ntarget = {{ buffer: 0, slot: Current, offset: 0 }}\n\ntail_binding : ImmutableBufferBinding(VertexPullingFloat3.TailVertex)\ntail_binding = ImmutableBufferBinding.new(target)\n\nexpect {mismatch} == {expected}\n"
+                "import pf.ShaderReflection exposing [GraphicsShader, ImmutableBufferBinding, UniformSlot]\nimport RocBlocks\nimport RocTint\nimport VertexPullingFloat3\n\n{name} := {{}}\n\ngraphics_slot : GraphicsShader(data, bindings, push), UniformSlot(data, bindings) -> U32\ngraphics_slot = |_shader, slot| slot.index()\n\nprovenance = {{ name: \"test\", digest: [] }}\n\ntarget = {{ buffer: {{ id: 0, provenance }}, slot: Current, offset: 0 }}\n\ntail_binding : ImmutableBufferBinding(VertexPullingFloat3.TailVertex)\ntail_binding = ImmutableBufferBinding.new(target)\n\nexpect {mismatch} == {expected}\n"
             ),
         )
         .unwrap();
