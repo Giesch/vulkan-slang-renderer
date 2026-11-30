@@ -294,12 +294,13 @@ pub fn write_precompiled_roc_shaders(config: RocConfig) -> Result<()> {
             None => ("NoPush".to_owned(), "NoPush.{}".to_owned()),
         };
         exposed.push(if push.is_some() { "PushSpec" } else { "NoPush" }.into());
-        let has_uniforms = blocks
-            .iter()
-            .any(|block| matches!(block.kind, BlockKind::Uniform { .. }));
-        if has_uniforms {
-            exposed.extend(["UniformSpec".to_owned(), "UniformSlot".to_owned()]);
-        }
+        exposed.push("UniformSpec".into());
+        let uniform = single_uniform(&blocks)?;
+        let (uniform_data_type, uniform_bindings_type, uniform_value) = (
+            uniform.data_type.clone(),
+            uniform.bindings_type.clone(),
+            uniform.value.clone(),
+        );
         exposed.sort();
         exposed.dedup();
         shared.merge(&logical, true)?;
@@ -318,6 +319,9 @@ pub fn write_precompiled_roc_shaders(config: RocConfig) -> Result<()> {
             shader: Some(ShaderDescriptor {
                 kind: shader_kind,
                 name: quoted(&value),
+                uniform_data_type,
+                uniform_bindings_type,
+                uniform_value,
                 push_type,
                 push_value,
             }),
@@ -796,36 +800,21 @@ struct ShaderModule {
     shader: Option<ShaderDescriptor>,
 }
 
-impl ShaderModule {
-    fn uniforms(&self) -> Vec<&ShaderBlock> {
-        self.blocks
-            .iter()
-            .filter(|block| matches!(block.kind, BlockKind::Uniform { .. }))
-            .collect()
-    }
+/// The shader's single parameter block. Slang reflection already enforces
+/// this; the check here catches synthetic reflection JSON in tests.
+fn single_uniform(blocks: &[ShaderBlock]) -> Result<&ShaderBlock> {
+    let uniforms: Vec<&ShaderBlock> = blocks
+        .iter()
+        .filter(|block| matches!(block.kind, BlockKind::Uniform))
+        .collect();
+    let uniform_count = uniforms.len();
+    ensure!(
+        uniform_count == 1,
+        "the shader declares {uniform_count} ParameterBlock globals; an entry-point \
+         shader must declare exactly one ParameterBlock<T>"
+    );
 
-    /// The record of one `UniformSlot` per parameter block that
-    /// `uniform_slots` takes.
-    fn uniforms_type(&self) -> String {
-        let members = self
-            .uniforms()
-            .into_iter()
-            .map(|block| RocField {
-                name: block.value.clone(),
-                value: format!("UniformSlot({}, {})", block.data_type, block.bindings_type),
-            })
-            .collect();
-
-        continued(&fragment(&LogicalStructTemplate { members }), 2)
-    }
-
-    fn slot_indices(&self) -> String {
-        self.uniforms()
-            .into_iter()
-            .map(|block| format!("slots.{}.index()", block.value))
-            .collect::<Vec<_>>()
-            .join(", ")
-    }
+    Ok(uniforms[0])
 }
 
 /// The module's `shader` value.
@@ -834,6 +823,10 @@ struct ShaderDescriptor {
     kind: &'static str,
     /// the shader's snake_case name, quoted
     name: String,
+    uniform_data_type: String,
+    uniform_bindings_type: String,
+    /// the module's `UniformSpec` binding name
+    uniform_value: String,
     push_type: String,
     push_value: String,
 }
@@ -1344,6 +1337,15 @@ impl Logical {
 
     fn graphics(&mut self, shader: &ReflectionJson) -> Result<Vec<ShaderBlock>> {
         let blocks = self.globals(&shader.global_parameters)?;
+        single_uniform(&blocks)?;
+        let struct_parameters = shader.vertex_entry_point.struct_parameter_names();
+        ensure!(
+            struct_parameters.is_empty(),
+            "vertex entry point {:?} takes varying struct input {struct_parameters:?}; \
+             vertex input structs are not supported (pull vertices through a buffer \
+             address instead)",
+            shader.vertex_entry_point.entry_point_name,
+        );
         self.entry(&shader.vertex_entry_point)?;
 
         Ok(blocks)
@@ -1351,6 +1353,7 @@ impl Logical {
 
     fn compute(&mut self, shader: &ComputeReflectionJson) -> Result<Vec<ShaderBlock>> {
         let blocks = self.globals(&shader.global_parameters)?;
+        single_uniform(&blocks)?;
         self.entry(&shader.compute_entry_point)?;
 
         Ok(blocks)
@@ -1362,22 +1365,14 @@ impl Logical {
         let scope = self.local_module.clone();
         let mut names = Names::default();
         let mut blocks = Vec::new();
-        let mut uniform_index = 0;
         for global in globals {
             let (parameter_name, element, size, kind) = match global {
-                GlobalParameter::ParameterBlock(parameter) => {
-                    let kind = BlockKind::Uniform {
-                        index: uniform_index,
-                    };
-                    uniform_index += 1;
-
-                    (
-                        &parameter.parameter_name,
-                        &parameter.element_type,
-                        PackSize::Std140,
-                        kind,
-                    )
-                }
+                GlobalParameter::ParameterBlock(parameter) => (
+                    &parameter.parameter_name,
+                    &parameter.element_type,
+                    PackSize::Std140,
+                    BlockKind::Uniform,
+                ),
                 GlobalParameter::PushConstant(parameter) => (
                     &parameter.parameter_name,
                     &parameter.element_type,
@@ -2036,10 +2031,7 @@ struct ShaderBlock {
 
 #[derive(Clone, Copy)]
 enum BlockKind {
-    /// position among the shader's parameter blocks
-    Uniform {
-        index: usize,
-    },
+    Uniform,
     Push,
 }
 
@@ -2079,7 +2071,7 @@ const MAX_PUSH_CONSTANT_BYTES: usize = 128;
 /// nonzero multiple of 4 within the guaranteed budget.
 fn check_block_size(parameter_name: &str, kind: BlockKind, gpu_size: usize) -> Result<()> {
     match kind {
-        BlockKind::Uniform { .. } => ensure!(
+        BlockKind::Uniform => ensure!(
             gpu_size > 0,
             "parameter block {parameter_name:?} has no uniform bytes"
         ),
@@ -2410,67 +2402,29 @@ mod tests {
     }
 
     #[test]
-    fn shader_uniform_slots_name_every_parameter_block() {
-        for count in 0..=2 {
-            let project = TempProject::new();
-            let config = project.config();
-            let declarations = (0..count)
-                .map(|index| format!("ParameterBlock<Params> params{index};\n"))
-                .collect::<String>();
-            let color = (0..count).fold("float4(1.0)".to_owned(), |color, index| {
-                format!("{color} + params{index}.color")
-            });
-            fs::write(
-                config.shaders_source_dir.join("uniforms.shader.slang"),
-                format!(
-                    r#"#language slang 2026
-struct Params {{ float4 color; }}
-{declarations}
-[shader("vertex")]
-float4 vertexMain(uint id : SV_VertexID) : SV_Position {{
-    return float4(float(id), 0.0, 0.0, 1.0);
-}}
-[shader("fragment")]
-float4 fragmentMain() : SV_Target {{ return {color}; }}
-"#
-                ),
-            )
-            .unwrap();
-            write_precompiled_roc_shaders(config.clone()).unwrap();
-            let module = fs::read_to_string(config.roc_source_dir.join("Uniforms.roc")).unwrap();
-            let slots = (0..count)
-                .map(|index| format!("\t\t\tparams{index} : UniformSlot(Params, {{}}),\n"))
-                .collect::<String>();
-            let uniforms = if count == 0 {
-                "{}".to_owned()
-            } else {
-                format!("{{\n{slots}\t\t}}")
-            };
-            assert!(
-                module.contains(&format!(
-                    "\tshader : GraphicsShader(\n\t\t{uniforms},\n\t\tNoPush,\n\t)\n"
-                )),
-                "{module}"
-            );
-            let indices = (0..count)
-                .map(|index| format!("slots.params{index}.index()"))
-                .collect::<Vec<_>>()
-                .join(", ");
-            let uniform_slots = if count == 0 {
-                "|_| []".to_owned()
-            } else {
-                format!("|slots| [{indices}]")
-            };
-            assert!(
-                module.contains(&format!("uniform_slots: {uniform_slots},")),
-                "{module}"
-            );
-            for index in 0..count {
-                assert!(module.contains(&format!(
-                    "\tparams{index} = {{\n\t\tparameter_name: \"params{index}\",\n\t\tindex: {index},\n\t\tschema: Params.schema,\n\t}}"
-                )));
-            }
-        }
+    fn shader_descriptor_carries_its_parameter_block_types() {
+        let project = TempProject::new();
+        let config = project.config();
+        fs::write(
+            config.shaders_source_dir.join("uniforms.shader.slang"),
+            block_shader("ParameterBlock<Params> params;", "params.color"),
+        )
+        .unwrap();
+        write_precompiled_roc_shaders(config.clone()).unwrap();
+        let module = fs::read_to_string(config.roc_source_dir.join("Uniforms.roc")).unwrap();
+
+        assert!(
+            module.contains("\tshader : GraphicsShader(\n\t\tParams,\n\t\t{},\n\t\tNoPush,\n\t)\n"),
+            "{module}"
+        );
+        assert!(module.contains("\t\tuniform_spec: params,\n"), "{module}");
+        assert!(
+            module.contains(
+                "\tparams : UniformSpec(Params, {})\n\tparams = UniformSpec.{\n\t\tparameter_name: \"params\",\n\t\tschema: Params.schema,\n\t}"
+            ),
+            "{module}"
+        );
+        assert!(!module.contains("UniformSlot"), "{module}");
     }
 
     /// `Params` splits into a generated `ParamsData`, which a declared
@@ -2609,8 +2563,8 @@ float4 fragmentMain() : SV_Target {{ return params.tint; }}
             let checked = check_block_size("push", BlockKind::Push, size);
             assert_eq!(checked.is_ok(), valid, "{size}");
         }
-        assert!(check_block_size("params", BlockKind::Uniform { index: 0 }, 0).is_err());
-        assert!(check_block_size("params", BlockKind::Uniform { index: 0 }, 16).is_ok());
+        assert!(check_block_size("params", BlockKind::Uniform, 0).is_err());
+        assert!(check_block_size("params", BlockKind::Uniform, 16).is_ok());
     }
 
     #[test]
@@ -2650,8 +2604,9 @@ float4 fragmentMain() : SV_Target {{ return params.tint; }}
                 "reflection_json_alias" => fs::write(
                     project.0.join("source/aliased.shader.slang"),
                     block_shader(
-                        "[[vk::push_constant]] ConstantBuffer<Params> reflection_json;",
-                        "reflection_json.color",
+                        "ParameterBlock<Params> params;\n\
+                         [[vk::push_constant]] ConstantBuffer<Params> reflection_json;",
+                        "params.color + reflection_json.color",
                     ),
                 )
                 .unwrap(),
@@ -2666,9 +2621,10 @@ float4 fragmentMain() : SV_Target {{ return params.tint; }}
                 "oversized_push" => fs::write(
                     project.0.join("source/oversized.shader.slang"),
                     block_shader(
-                        "struct Big { float4x4 a; float4x4 b; float4 c; }\n\
+                        "ParameterBlock<Params> params;\n\
+                         struct Big { float4x4 a; float4x4 b; float4 c; }\n\
                          [[vk::push_constant]] ConstantBuffer<Big> big;",
-                        "big.a[0] + big.b[0] + big.c",
+                        "params.color + big.a[0] + big.b[0] + big.c",
                     ),
                 )
                 .unwrap(),
@@ -2717,7 +2673,7 @@ float4 fragmentMain() : SV_Target {{ return params.tint; }}
                     "aliased.shader.slang: parameter \"reflection_json\" would shadow the \
                      generated `reflection_json` value",
                 ),
-                "empty_uniform" => Some("parameter block \"empty\" has no uniform bytes"),
+                "empty_uniform" => Some("ParameterBlock 'empty' (Empty) has no fields"),
                 "oversized_push" => Some(
                     "push block \"big\" is 144 bytes; it must be a nonzero multiple of 4 \
                      of at most 128 bytes",
@@ -3445,6 +3401,58 @@ expect GeneratedSyntheticCompute.reflection.pipeline_layout.bindless_heap_set ==
         ));
     }
 
+    fn basic_triangle_reflection() -> ReflectionJson {
+        serde_json::from_str(include_str!(
+            "../../slang-reflection/src/fixtures/basic_triangle.json"
+        ))
+        .unwrap()
+    }
+
+    /// Slang reflection rejects these shapes; synthetic reflection must not
+    /// reach a generated shader descriptor either.
+    #[test]
+    fn synthetic_reflection_needs_one_parameter_block() {
+        let mut none = basic_triangle_reflection();
+        none.global_parameters.clear();
+        let Err(error) = Logical::default().graphics(&none) else {
+            panic!("the synthetic reflection was accepted");
+        };
+        assert!(
+            format!("{error:#}").contains("declares 0 ParameterBlock globals"),
+            "{error:#}"
+        );
+
+        let mut two = basic_triangle_reflection();
+        let mut second = two.global_parameters[0].clone();
+        if let GlobalParameter::ParameterBlock(block) = &mut second {
+            block.parameter_name = "second".into();
+        }
+        two.global_parameters.push(second);
+        let Err(error) = Logical::default().graphics(&two) else {
+            panic!("the synthetic reflection was accepted");
+        };
+        assert!(
+            format!("{error:#}").contains("declares 2 ParameterBlock globals"),
+            "{error:#}"
+        );
+    }
+
+    #[test]
+    fn synthetic_reflection_rejects_a_vertex_struct_parameter() {
+        let mut reflection = basic_triangle_reflection();
+        let struct_input = reflection.fragment_entry_point.parameters[0].clone();
+        assert!(matches!(struct_input, EntryPointParameter::Struct(_)));
+        reflection.vertex_entry_point.parameters.push(struct_input);
+
+        let Err(error) = Logical::default().graphics(&reflection) else {
+            panic!("the synthetic reflection was accepted");
+        };
+        assert!(
+            format!("{error:#}").contains("takes varying struct input"),
+            "{error:#}"
+        );
+    }
+
     #[test]
     fn logical_packers_follow_reflected_offsets_and_split_mixed_blocks() {
         let reflection: ReflectionJson = serde_json::from_str(include_str!(
@@ -3496,7 +3504,7 @@ expect GeneratedSyntheticCompute.reflection.pipeline_layout.bindless_heap_set ==
         );
         assert_eq!(
             logical.schemas["triangleparams"].1,
-            "schema : BlockSchema(TriangleParamsData, TriangleParamsBindings)\nschema = {\n    name: \"TriangleParams\",\n    gpu_size: 208,\n    data_size: 192,\n    resource_fields: [BufAddr],\n    fields: [\n        { key: 1, offset: 0, len: 192, kind: Data({ src_offset: 0 }) },\n        { key: 0, offset: 192, len: 8, kind: BufAddr },\n    ],\n    pack_data: TriangleParamsData.to_bytes,\n    extract_bindings: |bindings| [\n        (0, bindings.vertices.erase()),\n    ],\n}"
+            "schema : BlockSchema(TriangleParamsData, TriangleParamsBindings)\nschema = BlockSchema.{\n    name: \"TriangleParams\",\n    gpu_size: 208,\n    data_size: 192,\n    resource_fields: [BufAddr],\n    fields: [\n        { key: 1, offset: 0, len: 192, kind: Data({ src_offset: 0 }) },\n        { key: 0, offset: 192, len: 8, kind: BufAddr },\n    ],\n    pack_data: TriangleParamsData.to_bytes,\n    extract_bindings: |bindings| [\n        (0, bindings.vertices.erase()),\n    ],\n}"
         );
         // fragment inputs are varying data the CPU never constructs
         assert!(!logical.definitions.contains_key("fraginput"));
@@ -3577,7 +3585,7 @@ expect GeneratedSyntheticCompute.reflection.pipeline_layout.bindless_heap_set ==
         );
         // pointer-only: no data type, no data fields
         assert!(module.contains(
-            "\t\tschema : BlockSchema({}, PullParamsBindings)\n\t\tschema = {\n\t\t\tname: \"PullParams\",\n\t\t\tgpu_size: 32,\n\t\t\tdata_size: 0,\n\t\t\tresource_fields: [BufAddr, BufAddr, BufAddr],\n\t\t\tfields: [\n\t\t\t\t{ key: 0, offset: 0, len: 8, kind: BufAddr },\n\t\t\t\t{ key: 1, offset: 8, len: 8, kind: BufAddr },\n\t\t\t\t{ key: 2, offset: 16, len: 8, kind: BufAddr },\n\t\t\t],\n\t\t\tpack_data: |_| [],\n"
+            "\t\tschema : BlockSchema({}, PullParamsBindings)\n\t\tschema = BlockSchema.{\n\t\t\tname: \"PullParams\",\n\t\t\tgpu_size: 32,\n\t\t\tdata_size: 0,\n\t\t\tresource_fields: [BufAddr, BufAddr, BufAddr],\n\t\t\tfields: [\n\t\t\t\t{ key: 0, offset: 0, len: 8, kind: BufAddr },\n\t\t\t\t{ key: 1, offset: 8, len: 8, kind: BufAddr },\n\t\t\t\t{ key: 2, offset: 16, len: 8, kind: BufAddr },\n\t\t\t],\n\t\t\tpack_data: |_| [],\n"
         ));
         assert!(!module.contains("PullParamsData"));
         assert!(module.contains(
@@ -3602,7 +3610,7 @@ expect GeneratedSyntheticCompute.reflection.pipeline_layout.bindless_heap_set ==
             ],
         );
         assert!(module.contains(
-            "\t\tschema : BlockSchema(BlockParamsData, BlockParamsBindings)\n\t\tschema = {\n\t\t\tname: \"BlockParams\",\n\t\t\tgpu_size: 64,\n\t\t\tdata_size: 28,\n\t\t\tresource_fields: [BufAddr, SampledTex, BufAddr],\n\t\t\tfields: [\n\t\t\t\t{ key: 3, offset: 0, len: 12, kind: Data({ src_offset: 0 }) },\n\t\t\t\t{ key: 0, offset: 16, len: 8, kind: BufAddr },\n\t\t\t\t{ key: 4, offset: 32, len: 12, kind: Data({ src_offset: 12 }) },\n\t\t\t\t{ key: 5, offset: 44, len: 4, kind: Data({ src_offset: 24 }) },\n\t\t\t\t{ key: 1, offset: 48, len: 8, kind: SampledTex },\n\t\t\t\t{ key: 2, offset: 56, len: 8, kind: BufAddr },\n\t\t\t],\n\t\t\tpack_data: BlockParamsData.to_bytes,\n\t\t\textract_bindings: |bindings| [\n\t\t\t\t(0, bindings.pairs.erase()),\n\t\t\t\t(1, bindings.tex.erase()),\n\t\t\t\t(2, bindings.tails.erase()),\n\t\t\t],\n\t\t}\n"
+            "\t\tschema : BlockSchema(BlockParamsData, BlockParamsBindings)\n\t\tschema = BlockSchema.{\n\t\t\tname: \"BlockParams\",\n\t\t\tgpu_size: 64,\n\t\t\tdata_size: 28,\n\t\t\tresource_fields: [BufAddr, SampledTex, BufAddr],\n\t\t\tfields: [\n\t\t\t\t{ key: 3, offset: 0, len: 12, kind: Data({ src_offset: 0 }) },\n\t\t\t\t{ key: 0, offset: 16, len: 8, kind: BufAddr },\n\t\t\t\t{ key: 4, offset: 32, len: 12, kind: Data({ src_offset: 12 }) },\n\t\t\t\t{ key: 5, offset: 44, len: 4, kind: Data({ src_offset: 24 }) },\n\t\t\t\t{ key: 1, offset: 48, len: 8, kind: SampledTex },\n\t\t\t\t{ key: 2, offset: 56, len: 8, kind: BufAddr },\n\t\t\t],\n\t\t\tpack_data: BlockParamsData.to_bytes,\n\t\t\textract_bindings: |bindings| [\n\t\t\t\t(0, bindings.pairs.erase()),\n\t\t\t\t(1, bindings.tex.erase()),\n\t\t\t\t(2, bindings.tails.erase()),\n\t\t\t],\n\t\t}\n"
         ));
         assert!(module.contains(
             "\tBlockParamsBindings : {\n\t\tpairs : ImmutableBufferBinding(PairVertex),\n\t\ttex : SampledTexBinding,\n\t\ttails : ReadBufferBinding(TailVertex),\n\t}\n"
@@ -3614,14 +3622,25 @@ expect GeneratedSyntheticCompute.reflection.pipeline_layout.bindless_heap_set ==
         assert!(module.contains(
             "\tBlockPushBindings : {\n\t\twides : BufferBinding(WideVertex),\n\t\ttarget : StorageTexBinding,\n\t}\n"
         ));
-        // a pure-data block is its own data, copied at its reflected offsets
         assert!(module.contains(
-            "\t\tschema : BlockSchema(Tint, {})\n\t\tschema = {\n\t\t\tname: \"Tint\",\n\t\t\tgpu_size: 16,\n\t\t\tdata_size: 16,\n\t\t\tresource_fields: [],\n\t\t\tfields: [\n\t\t\t\t{ key: 0, offset: 0, len: 16, kind: Data({ src_offset: 0 }) },\n\t\t\t],\n\t\t\tpack_data: to_bytes,\n\t\t\textract_bindings: |_| [],\n"
+            "\tshader : GraphicsShader(\n\t\tBlockParamsData,\n\t\tBlockParamsBindings,\n\t\tPushSpec(BlockPushData, BlockPushBindings),\n\t)\n"
         ));
-        assert!(module.contains(
-            "\tshader : GraphicsShader(\n\t\t{\n\t\t\ttint : UniformSlot(Tint, {}),\n\t\t\tparams : UniformSlot(BlockParamsData, BlockParamsBindings),\n\t\t},\n\t\tPushSpec(BlockPushData, BlockPushBindings),\n\t)\n"
-        ));
+        assert!(module.contains("\t\tuniform_spec: params,\n"));
         assert!(module.contains("\t\tpush: push,\n"));
+    }
+
+    #[test]
+    fn a_pure_data_block_is_its_own_data() {
+        let module = generated_module("roc_codegen", "roc_tint.shader.slang", "RocTint.roc");
+
+        // copied at its reflected offsets, with no bindings
+        assert!(module.contains(
+            "\t\tschema : BlockSchema(Tint, {})\n\t\tschema = BlockSchema.{\n\t\t\tname: \"Tint\",\n\t\t\tgpu_size: 16,\n\t\t\tdata_size: 16,\n\t\t\tresource_fields: [],\n\t\t\tfields: [\n\t\t\t\t{ key: 0, offset: 0, len: 16, kind: Data({ src_offset: 0 }) },\n\t\t\t],\n\t\t\tpack_data: to_bytes,\n\t\t\textract_bindings: |_| [],\n"
+        ));
+        assert!(
+            module.contains("\tshader : GraphicsShader(\n\t\tTint,\n\t\t{},\n\t\tNoPush,\n\t)\n")
+        );
+        assert!(module.contains("\t\tuniform_spec: tint,\n"));
     }
 
     #[test]

@@ -16,7 +16,7 @@ import BasicTriangle
 import Mltrs
 import Particles
 import RocBlocks
-import RocNoBlocks
+import RocTint
 import VertexPullingFloat3
 
 BlockConsumer := {}
@@ -118,14 +118,16 @@ valid_layout = |schema| {
 	fits and data_fits and resources_match and keyed
 }
 
-graphics_slots : GraphicsShader(uniforms, push), uniforms -> List(U32)
-graphics_slots = |shader, uniforms| (shader.uniform_slots)(uniforms)
+## The slot index of a uniform buffer for `shader`'s single parameter block.
+## The shared `data` and `bindings` types reject another block's slot.
+graphics_slot : GraphicsShader(data, bindings, push), UniformSlot(data, bindings) -> U32
+graphics_slot = |_shader, slot| slot.index()
 
-indirect_slots : GraphicsIndirectShader(uniforms, push), uniforms -> List(U32)
-indirect_slots = |shader, uniforms| (shader.uniform_slots)(uniforms)
+indirect_slot : GraphicsIndirectShader(data, bindings, push), UniformSlot(data, bindings) -> U32
+indirect_slot = |_shader, slot| slot.index()
 
-compute_slots : ComputeShader(uniforms, push), uniforms -> List(U32)
-compute_slots = |shader, uniforms| (shader.uniform_slots)(uniforms)
+compute_slot : ComputeShader(data, bindings, push), UniformSlot(data, bindings) -> U32
+compute_slot = |_shader, slot| slot.index()
 
 # Std430 float3 pointees: a float3 aligns to 16, and a scalar tail-packs at 12.
 expect
@@ -148,14 +150,14 @@ expect
 		== [one, two, three, pad, four, five, six, pad].join()
 
 # A pure-data block is its own data, packed at its reflected offsets.
-tint : RocBlocks.Tint
+tint : RocTint.Tint
 tint = { color: { x: 1.0, y: 2.0, z: 3.0, w: 4.0 } }
 
-expect RocBlocks.Tint.schema.data_size == RocBlocks.Tint.gpu_size
-expect (RocBlocks.Tint.schema.pack_data)(tint) == tint.to_bytes()
-expect (RocBlocks.Tint.schema.extract_bindings)({}) == []
-expect assemble(RocBlocks.Tint.schema, tint.to_bytes(), []) == tint.to_bytes()
-expect valid_layout(RocBlocks.Tint.schema)
+expect RocTint.Tint.schema.data_size == RocTint.Tint.gpu_size
+expect (RocTint.Tint.schema.pack_data)(tint) == tint.to_bytes()
+expect (RocTint.Tint.schema.extract_bindings)({}) == []
+expect assemble(RocTint.Tint.schema, tint.to_bytes(), []) == tint.to_bytes()
+expect valid_layout(RocTint.Tint.schema)
 
 # A mixed parameter block: float3 data around a pointer and a handle.
 block_params : RocBlocks.BlockParams
@@ -281,35 +283,33 @@ expect
 	BufferBinding.new({ buffer: 5, slot: Current, offset: 0 }).as_read().erase()
 		== ReadBufferBinding.new({ buffer: 5, slot: Current, offset: 0 }).erase()
 
-# One uniform slot per parameter block, named after the parameter.
+# Each shader descriptor carries its parameter block's `uniform_spec` and
+# unifies only with a `UniformSlot` of that block's `(data, bindings)` types.
 expect
-	graphics_slots(
+	graphics_slot(
 		RocBlocks.shader,
-		{
-			tint: UniformSlot.new(5, RocBlocks.tint.schema),
-			params: UniformSlot.new(9, RocBlocks.params.schema),
-		},
+		UniformSlot.new(9, RocBlocks.params.schema),
 	)
-		== [5, 9]
-expect RocBlocks.tint.index == 0 and RocBlocks.params.index == 1
-expect graphics_slots(RocNoBlocks.shader, {}) == []
+		== 9
+expect RocBlocks.shader.uniform_spec.parameter_name == "params"
+expect graphics_slot(RocTint.shader, UniformSlot.new(5, RocTint.tint.schema)) == 5
 expect
-	indirect_slots(
+	indirect_slot(
 		VertexPullingFloat3.shader,
-		{ params: UniformSlot.new(2, VertexPullingFloat3.params.schema) },
+		UniformSlot.new(2, VertexPullingFloat3.params.schema),
 	)
-		== [2]
+		== 2
 expect
-	compute_slots(
+	compute_slot(
 		Particles.shader,
-		{ sim_params: UniformSlot.new(4, Particles.sim_params.schema) },
+		UniformSlot.new(4, Particles.sim_params.schema),
 	)
-		== [4]
+		== 4
 expect
-	graphics_slots(
+	graphics_slot(
 		BasicTriangle.shader,
-		{ params: UniformSlot.new(0, BasicTriangle.params.schema) },
+		UniformSlot.new(0, BasicTriangle.params.schema),
 	)
-		== [0]
+		== 0
 expect Particles.shader.workgroup_size == { x: 256, y: 1, z: 1 }
 expect BasicTriangle.shader.reflection_json.starts_with("{")

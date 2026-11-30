@@ -1,5 +1,5 @@
 schema : {{ schema_type }}
-schema = {
+schema = BlockSchema.{
     name: {{ name }},
     gpu_size: {{ gpu_size }},
     data_size: {{ data_size }},

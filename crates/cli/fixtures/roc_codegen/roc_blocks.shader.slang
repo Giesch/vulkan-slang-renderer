@@ -4,11 +4,11 @@ module roc_blocks;
 
 import mltrs;
 
-// Test: Roc render-graph splits for each block shape in one shader. `tint` is
-// pure data; `params` mixes float3 data with a pointer and a handle between
-// them; `push` is a std430 push block that mixes a pointer, a storage handle,
-// and tail-packed data. The pointees are the std430 float3 shapes.
-// Expected offsets in comments.
+// Test: Roc render-graph splits for a mixed parameter block and push block.
+// `params` interleaves float3/scalar data with buffer pointers and a texture
+// handle; `push` is a std430 push block with a pointer, a storage handle, and
+// tail-packed data. Pointees cover the std430 float3 shapes; pure-data blocks
+// are tested in roc_tint.shader.slang. Expected offsets in comments.
 
 struct PairVertex {
     float3 position; // 0
@@ -24,10 +24,6 @@ struct WideVertex {
     float3 position; // 0
     float4 color;    // 16
 }                    // size 32
-
-struct Tint {
-    float4 color; // 0
-}                 // size 16
 
 struct BlockParams {
     float3 offset;                          // 0
@@ -45,7 +41,6 @@ struct BlockPush {
     float strength;                    // 28
 }                                      // size 32
 
-ParameterBlock<Tint> tint;
 ParameterBlock<BlockParams> params;
 [[vk::push_constant]] ConstantBuffer<BlockPush> push;
 
@@ -62,8 +57,7 @@ float4 vertexMain(uint vertexId : SV_VertexID) : SV_Position {
 
 [shader("fragment")]
 float4 fragmentMain() : SV_Target {
-    let color = params.tex.Sample(float2(0.5)) * tint.color
-        * float4(push.tint, push.strength);
+    let color = params.tex.Sample(float2(0.5)) * float4(push.tint, push.strength);
     push.target[int2(0, 0)] = color;
 
     return color;
