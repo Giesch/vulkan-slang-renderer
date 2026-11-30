@@ -41,10 +41,14 @@ Each entry states what's wrong, why it's tolerable today, and what "done" means.
 - **17.** [Picking is a second rendering path rather than a pass, so every new capability must be re-implemented or refused](#17-picking-is-a-second-rendering-path-rather-than-a-pass-so-every-new-capability-must-be-re-implemented-or-refused) — **partially resolved**: `NoPush` is type-checked and render-graph exposes `picking()`, but lowering still feeds the bespoke recorder and `gpu_picking` stays legacy
 - **18.** [Reference-counted handles instead of copied buffer slot keys](#18-reference-counted-handles-instead-of-copied-buffer-slot-keys) — **open**: `validate_buffers` still runs per execute across split buffer slot kinds; real handle drops do not yet reclaim renderer slots
 - **19.** [Borrow upload frame inputs instead of cloning into a Vec](#19-borrow-upload-frame-inputs-instead-of-cloning-into-a-vec) — unnecessary per-frame allocation and copy
-- **23.** [Profile zeroed-holes packing vs. step-by-step `AssemblyProgram` splicing for split uniform/push blocks](#23-profile-zeroed-holes-packing-vs-step-by-step-assemblyprogram-splicing-for-split-uniformpush-blocks) — **open, deferred**: `AssemblyProgram` now runs in `PreparedPlainRenderGraph` and Roc codegen emits split `*Data`/`*Bindings`/`BlockSchema` blocks, but `roc-platform` still draws one hardcoded triangle rather than a multi-draw Roc scene
-- **24.** [Runtime flag for dev-time bounds and resource validation in prebuilt hosts](#24-runtime-flag-for-dev-time-bounds-and-resource-validation-in-prebuilt-hosts) — **open, scope changed**: the index bounds scan and `RuntimeShader::new` / `RuntimeComputeShader::new` interface re-checks remain gated on `cfg!(debug_assertions)` (`validate_pipeline_resources` stays unconditional); Roc-side `RenderGraphValidate.roc` now checks index bounds, while `roc-platform` still renders only the hardcoded triangle
+- **23.** [Profile zeroed-holes packing vs. step-by-step `AssemblyProgram` splicing for split uniform/push blocks](#23-profile-zeroed-holes-packing-vs-step-by-step-assemblyprogram-splicing-for-split-uniformpush-blocks) — **open, deferred**: `AssemblyProgram` now runs in `PreparedPlainRenderGraph` and the Roc host executes split Roc render graphs, but heavy multi-draw profiling has not yet been measured
+- **24.** [Runtime flag for dev-time bounds and resource validation in prebuilt hosts](#24-runtime-flag-for-dev-time-bounds-and-resource-validation-in-prebuilt-hosts) — **open, scope changed**: the Roc host now creates user-supplied index buffers and executes Roc graphs (with Roc-side `RenderGraphValidate.roc::check_indices`), while `create_index_buffer` and `RuntimeShader::new` / `RuntimeComputeShader::new` interface re-checks remain gated on `cfg!(debug_assertions)`
 - **25.** [`GPURead::read_gpu` implementations each hand-roll their deserialization](#25-gpureadread_gpu-implementations-each-hand-roll-their-deserialization) — **open**: runtime codecs and generated decoders duplicate length checks, report inconsistent type names in errors, and omit error locations
 - **26.** [`transition_image_layout` takes arbitrary layout pairs and panics on unsupported ones](#26-transition_image_layout-takes-arbitrary-layout-pairs-and-panics-on-unsupported-ones) — **open**: replace the two layout parameters with an enum of the four supported transitions so unsupported transitions fail to compile
+- **27.** [`roc glue rust_glue` emits `*mut c_void` for single-variant (ZST) tag unions in the host ABI](#27-roc-glue-rust_glue-emits-mut-c_void-for-single-variant-zst-tag-unions-in-the-host-abi) — **open**: a one-variant wire enum breaks the generated ABI
+- **28.** [Remove legacy non-bindless descriptor texture support (`Texture2D` / `RWTexture2D` fields in `ParameterBlock`)](#28-remove-legacy-non-bindless-descriptor-texture-support-texture2d--rwtexture2d-fields-in-parameterblock) — **open**: dead descriptor-bound texture plumbing
+- **29.** [Static bindless sampled textures in the Roc resource planner and host](#29-static-bindless-sampled-textures-in-the-roc-resource-planner-and-host) — **open, near-term priority**: Roc apps cannot sample setup-uploaded textures
+- **30.** [Stencil support in the Roc host](#30-stencil-support-in-the-roc-host) — **open**: Roc pipelines cannot use stencil
 
 ## 1. Vulkan objects leak when an init function fails partway
 
@@ -1234,20 +1238,21 @@ verify that submitted upload bytes remain valid after the input borrow ends.
 
 ## 23. Profile zeroed-holes packing vs. step-by-step `AssemblyProgram` splicing for split uniform/push blocks
 
-> **Current status: Still open, deferred.** `AssemblyProgram` splicing is now
-> wired into plain-data frame execution via `mltrs_render_graph::plain`
+> **Current status: Still open, deferred.** `AssemblyProgram` splicing now
+> runs in plain-data frame execution via `mltrs_render_graph::plain`
 > (`PlainRenderGraph` / `PreparedPlainRenderGraph` in
-> [`runtime/plain.rs`](../crates/render-graph/src/runtime/plain.rs)), and Roc
+> [`runtime/plain.rs`](../crates/render-graph/src/runtime/plain.rs)), Roc
 > shader codegen ([`roc_codegen.rs`](../crates/cli/src/roc_codegen.rs),
 > [`block_schema.roc.askama`](../crates/cli/templates/block_schema.roc.askama),
-> [`ShaderReflection.roc`](../roc-platform/platform/ShaderReflection.roc)) now
-> splits `ParameterBlock` and push-constant structs into compact `*Data`,
-> `*Bindings`, and `BlockSchema(data, bindings)` definitions. However,
-> `roc-platform` still draws one hardcoded triangle via `write_uniform`
-> ([`roc-platform/src/game.rs:68-80`](../roc-platform/src/game.rs#L68-L80))
-> rather than executing a multi-draw Roc scene through the plain-data render
-> graph, so profiling `AssemblyProgram` scatter costs remains deferred until a
-> multi-draw Roc scene runs end-to-end. Historical entry follows.
+> [`ShaderReflection.roc`](../roc-platform/platform/ShaderReflection.roc))
+> emits split `*Data`, `*Bindings`, and `BlockSchema(data, bindings)`
+> definitions, and `roc-platform`
+> ([`roc-platform/src/game.rs`](../roc-platform/src/game.rs)) now executes
+> Roc-declared render graphs (including `basic-triangle`, `two_draws.roc`, and
+> `creative-coding-sep-23`) through `PlainRenderGraph`. Profiling
+> `AssemblyProgram` scatter costs vs. zeroed-holes packing remains deferred
+> until a heavier multi-draw Roc scene is benchmarked. Historical entry
+> follows.
 
 **The problem.** When a shader parameter block or push constant block is split
 into a per-frame `Data` half and a build-time `Bindings` half (for dynamic/Roc
@@ -1293,14 +1298,13 @@ direct-offset packing backed by layout tests.
 > `roc-platform` host — though `EnvConfig`
 > ([`env_config.rs`](../crates/renderer/src/env_config.rs)) now establishes the
 > `cfg!(debug_assertions)`-defaulted runtime override pattern with
-> `VKR_SHADER_HOT_RELOAD` / `RendererConfig::shader_hot_reload`. On the Roc
-> side, `RenderGraph.new` now checks index bounds via `check_indices` in
-> [`RenderGraphValidate.roc`](../roc-platform/platform/RenderGraphValidate.roc),
-> while `roc-platform` itself still runs the hardcoded `BasicTriangle`
-> ([`roc-platform/src/game.rs:45-52`](../roc-platform/src/game.rs#L45-L52)) and
-> does not yet render Roc-declared graphs or index buffers; verify the host
-> runtime flag via a controlled invalid-input fixture until the host consumes
-> Roc graphs. Historical entry follows.
+> `VKR_SHADER_HOT_RELOAD` / `RendererConfig::shader_hot_reload`. `roc-platform`
+> ([`roc-platform/src/game.rs`](../roc-platform/src/game.rs)) now executes Roc
+> render graphs and creates user-supplied index buffers (with `Game.Init` /
+> `Game.new` replacing `InitConfig`), while Roc-side `RenderGraph.new` already
+> checks index bounds via `check_indices` in
+> [`RenderGraphValidate.roc`](../roc-platform/platform/RenderGraphValidate.roc)
+> before the host receives them. Historical entry follows.
 
 **The problem.** In Rust, dev-only checks—such as validating at index buffer
 creation time that every index in `indices` is `< vertex_count` for vertex
@@ -1425,3 +1429,130 @@ which depends on the image format.
 `LayoutTransition` variant does not compile until its barrier settings are
 filled in. The barriers recorded for the four existing transitions are
 unchanged, and `just sweep` passes.
+
+## 27. `roc glue rust_glue` emits `*mut c_void` for single-variant (ZST) tag unions in the host ABI
+
+**The problem.** With `Roc compiler version release-fast-51a69dc7` and its
+bundled `rust_glue`, a single-variant payloadless nominal tag union such as
+`StencilMode := [Disabled]` is laid out by Roc as a 0-byte, 1-aligned ZST when
+embedded in an ABI-reachable struct (such as `RasterState` inside
+`ValidatedRenderGraph.HostGraphicsStages`). `roc glue rust_glue` emits const
+layout assertions expecting 0 bytes (`size_of::<Mode>() == ...` and
+`align_of::<Mode>() == 1`), **while generating `pub stencil: *mut c_void` (8
+bytes, align 8)** on the Rust `#[repr(C)]` struct—causing `roc_platform_abi.rs`
+to fail compilation with `E0080` (`size mismatch` and `alignment mismatch`).
+Types only listed in `exposes` without appearing in `provides` or `hosted`
+signatures are unaffected because `rust_glue` omits them from
+`roc_platform_abi.rs`.
+
+**Why it's tolerable today.** `RasterState.roc` removes the `stencil` field
+entirely until the Roc host supports stencil buffers, so no single-variant tag
+union crosses the `roc-platform` host ABI.
+
+**Fix.** Avoid single-variant / 0-byte tag unions in types reachable from
+`provides` or `hosted` in `roc-platform/platform/main.roc` (either omit constant
+fields from wire structs in `ValidatedRenderGraph.roc`, or only expose multi-case
+enums across FFI) until upstream `rust_glue` emits a 0-sized Rust representation
+instead of `*mut c_void`.
+
+**Done means.** Either upstream `rust_glue` handles single-variant tag unions
+with matching Rust size/alignment assertions, or any re-introduced `StencilMode`
+crosses the ABI only once it carries multiple variants (`Disabled`, `Write(U8)`,
+`TestEqual(U8)`).
+
+## 28. Remove legacy non-bindless descriptor texture support (`Texture2D` / `RWTexture2D` fields in `ParameterBlock`)
+
+**The problem.** All 17 Rust examples (`docs/bindless.md`) and all Roc shader
+codegen (`docs/roc_shader_codegen.md`) already use bindless texture handles
+(`Sampler2D.Handle` and `RWTexture2D.Handle` stored as 8-byte uniform/push
+fields) exclusively. However, `mltrs-slang-reflection`, Rust CLI codegen
+(`crates/cli/src/build_tasks.rs`), and `mltrs-renderer` still carry the older
+per-pipeline descriptor-bound texture plumbing: `StructField::Resource`
+(`Texture2D` / `RWTexture2D`), `ReflectedBindingType::{Texture,
+CombinedTextureSampler, StorageImage, Sampler}`, `Resources` texture/storage
+fields, `texture_handles` / `storage_texture_handles` on
+`PipelineConfig` / `PipelineConfigBuilder` / `ComputePipelineConfig` /
+`ComputePipelineConfigBuilder`, and `LayoutDescription::{Texture, StorageImage}`
+in `create_descriptor_sets`—which `Renderer::create_picking_pipeline` already
+hardcodes to `&[], &[]` rather than supporting.
+
+**Why it's tolerable today.** No example or render-graph node uses
+descriptor-bound textures; only one alignment test fixture
+(`crates/cli/fixtures/alignment/handle_params.compute.slang`) still includes a
+descriptor `RWTexture2D<float4>` alongside bindless handles, and picking shaders
+document that bound descriptor textures are unsupported.
+
+**Fix.** Reject `Texture2D` / `RWTexture2D` / `SamplerState` descriptor fields
+in `ParameterBlock`s directly in `mltrs-slang-reflection` with a diagnostic
+pointing to `Sampler2D.Handle` and `RWTexture2D.Handle` (mirroring the existing
+push-block and `StructuredBuffer` diagnostics); migrate
+`handle_params.compute.slang` to `RWTexture2D<float4>.Handle`; and delete
+`StructField::Resource`, `Resources` texture/storage fields,
+`texture_handles` / `storage_texture_handles` on pipeline configs/builders, and
+non-UBO `LayoutDescription` arms in `mltrs-renderer`.
+
+**Done means.** Slang reflection rejects descriptor-bound textures with a
+clear `Sampler2D.Handle` / `RWTexture2D.Handle` hint, pipeline configs only
+bind their uniform buffer descriptor(s) plus the global bindless heap, and no
+dead descriptor-bound texture plumbing remains in `slang-reflection`, `cli`, or
+`renderer`.
+
+## 29. Static bindless sampled textures in the Roc resource planner and host
+
+**Near-term priority.**
+
+**The problem.** Bindless `Sampler2D.Handle` is the texture mechanism in both
+Rust and Roc. In Roc, `ResourcePlanner.texture` (`GraphTex`) declares only
+graph-owned storage textures that passes write or ping-pong. Display, 2D, and
+model shaders also need static sampled textures uploaded once at setup: the
+Rust `suzanne`, `viking_room`, and `depth_texture` examples load KTX2 assets,
+`multi_mesh` uploads procedural RGBA textures, and `watercolor` initializes
+`paper_height` (`sprite_batch` and `space_invaders` also sample setup KTX2
+textures on the direct draw path). Rust render graphs lower these to
+`GraphDesc::imports`, which the plain path binds through
+`PlainBindings::imports`. The Roc planner has no way to declare one.
+
+The planner used to have `imported_texture(planner, Str)`, which declared an
+import by name only. It carried no KTX2 bytes or pixels, and the host rejected
+every graph that used it. It was removed with `SampledTexSource.Imported`,
+`ImportedTex`, `PlannedImport`, and `HostGraph.import_decls`.
+`RenderGraphDesc` keeps an empty `import_decls` list and `ResourceRef.External`
+for parity with Rust's `GraphDesc`.
+
+**Why it's tolerable today.** The Roc examples only sample graph textures or
+use vertex colors.
+
+**Fix.** Add planner declarations for KTX2 bytes and for RGBA pixel textures,
+with sampler and texture options. Carry them in `HostGraph`, upload them in
+`roc-platform` through `mltrs::ktx` and the renderer's `create_texture*`
+constructors, and bind each `BindlessHandle<Sampler2D>` into
+`PlainBindings::imports`. Give each declaration a `Provenance` like every other
+planner table.
+
+**Done means.** A Roc example samples a KTX2 texture and a procedural RGBA
+texture declared through `ResourcePlanner`, and runs under `just roc-platform
+test`.
+
+## 30. Stencil support in the Roc host
+
+**The problem.** Roc's `RasterState` has no stencil field, and the host
+creates every pipeline with `StencilMode::DISABLED`. `RocGame` initializes
+Vulkan with `needs_stencil = false` before `roc_config` runs, so the depth
+buffer has no stencil component. An enabled Rust `StencilMode` needs the
+`StencilSupport` token that only a stencil-capable depth buffer provides.
+
+**Why it's tolerable today.** No Roc example uses stencil. A Roc
+`StencilMode := [Disabled]` placeholder would hit
+[entry 27](#27-roc-glue-rust_glue-emits-mut-c_void-for-single-variant-zst-tag-unions-in-the-host-abi),
+so the field was removed rather than narrowed.
+
+**Fix.** Let the app request stencil before the renderer starts, for example a
+`needs_stencil : Bool` in `Game.Init`, which the host reads before it creates
+the device. Then restore a multi-variant
+`StencilMode := [Disabled, Write(U8), TestEqual(U8)]` on `RasterState`, and
+reject enabled modes at setup when the app did not request stencil, or make
+the request part of the type.
+
+**Done means.** A Roc example draws with `Write` and `TestEqual` stencil modes
+and runs under `just roc-platform test`, and `Disabled` needs no stencil
+buffer.
