@@ -41,6 +41,10 @@ Each entry states what's wrong, why it's tolerable today, and what "done" means.
 22. [A scalar system-value field in a vertex struct panics reflection](#22-a-scalar-system-value-field-in-a-vertex-struct-panics-reflection) — partly done — vertex structs are now rejected before field reflection, but scalar system-value fields in fragment structs and unhandled `param_binding` categories can still panic
 23. [Profile zeroed-holes packing vs. step-by-step `AssemblyProgram` splicing for split uniform/push blocks](#23-profile-zeroed-holes-packing-vs-step-by-step-assemblyprogram-splicing-for-split-uniformpush-blocks) — potential per-frame assembly simplification/speedup once measured
 24. [Runtime flag for dev-time bounds and resource validation in prebuilt hosts](#24-runtime-flag-for-dev-time-bounds-and-resource-validation-in-prebuilt-hosts) — Roc apps link against a precompiled release platform host, so `cfg!(debug_assertions)` checks never run
+25. [`roc glue rust_glue` emits `*mut c_void` for single-variant (ZST) tag unions in the host ABI](#25-roc-glue-rust_glue-emits-mut-c_void-for-single-variant-zst-tag-unions-in-the-host-abi) — a one-variant wire enum breaks the generated ABI
+26. [Remove legacy non-bindless descriptor texture support](#26-remove-legacy-non-bindless-descriptor-texture-support-texture2d--rwtexture2d-fields-in-parameterblock) — dead descriptor-bound texture plumbing
+27. [Static bindless sampled textures in the Roc resource planner and host](#27-static-bindless-sampled-textures-in-the-roc-resource-planner-and-host) — **near-term priority**: Roc apps cannot sample setup-uploaded textures
+28. [Stencil support in the Roc host](#28-stencil-support-in-the-roc-host) — Roc pipelines cannot use stencil
 
 ## 1. Vulkan objects leak when an init function fails partway
 
@@ -299,13 +303,13 @@ additional shared modules (`dragon`, `gpu_picking`, `particles`, `ray_marching`,
 `recipes`, `toon_link`, `watercolor`) declare distinct struct and enum names
 within their own crate.
 
-One latent duplication *does* exist in `roc-platform/shaders/source/`: leftover
-pre-consolidation files (`mltrs/fullscreen_triangle.slang`, `mltrs/mvp.slang`,
-`mltrs/projection.slang` from `60073b9`) sit next to the consolidated
-`mltrs.slang` (`47c2bf0`), declaring `FullscreenPosition`, `MVPMatrices`, and
-`Projection` twice. Both map to `rust_module_name = "mltrs"` and
-`basic_triangle.shader.slang` does not hoist those types, so it has gone
-unnoticed.
+One latent duplication existed in `roc-platform/shaders/source/` until PR #51
+removed that directory: leftover pre-consolidation files
+(`mltrs/fullscreen_triangle.slang`, `mltrs/mvp.slang`, `mltrs/projection.slang`
+from `60073b9`) sat next to the consolidated `mltrs.slang` (`47c2bf0`),
+declaring `FullscreenPosition`, `MVPMatrices`, and `Projection` twice. Both
+mapped to `rust_module_name = "mltrs"`, and `basic_triangle.shader.slang` did
+not hoist those types, so the duplication went unnoticed.
 
 Note what changed and what didn't when the codegen was made order-independent
 (`link_rendering/follow_up.md` §5b): `reflect_slang_module_types`
@@ -359,11 +363,8 @@ type_to_module.insert(name.to_string(), rust_module_name.to_string());
 `reflect_shared_module_types` already returns `anyhow::Result`, so its public
 signature does not change; `reflect_slang_module_types` in
 `crates/cli/src/build_tasks.rs` currently unwraps with a panic rather than
-propagating via `?` into `write_precompiled_shaders`, which can also be
-switched to return `anyhow::Result`. Note that catching duplicates by
-`load_name` will also flag the stale `roc-platform/shaders/source/mltrs/*.slang`
-files if `mltrs shaders compile` is run on `roc-platform`, so those leftover
-files should be removed at the same time.
+propagating via `?` into `write_precompiled_shaders`, which can also be switched
+to return `anyhow::Result`.
 
 **Done means.** Two shared modules declaring the same struct or enum name fail
 `just shaders` with a message naming the type and both modules. Coverage
@@ -685,10 +686,10 @@ branch-complete coverage — and the pattern is already proven one directory ove
 time for the rewrite.
 
 **Cheap partial win, independent of that choice.** The vendored `mltrs.slang`
-already has both a source of truth and a seeding mechanism:
-`mltrs shaders init --dir crates/cli/fixtures/shaders --force` is the same
-command `just vendor-shaders` in `justfile` already runs for every example and
-the Roc platform (appending `/shaders/source` to each target). Adding a
+already has both a source of truth and a seeding mechanism: `mltrs shaders init
+--dir crates/cli/fixtures/shaders --force` is the same command `just
+vendor-shaders` in `justfile` already runs for every Rust and Roc example
+(appending `/shaders/source` to each target). Adding a
 `crates/cli/fixtures/shaders` invocation to `just vendor-shaders` retires 1 of
 the 9 hand-maintained copies and clears the existing `mltrs.slang` drift today,
 whichever way the other 8 go.
@@ -787,12 +788,12 @@ and closed the gap with the Rust-side helpers.
 ## 11. Vendored slang modules conflate engine API with example-shared conveniences
 
 **The problem.** `crates/cli/vendor/` holds a single vendored file,
-`mltrs.slang` (collapsed from five per-module files in `006b461`), and
-`mltrs shaders init` writes it into every consumer's `shaders/source/`
-(`VENDORED_MODULES` in `crates/cli/src/build_tasks.rs`; `just vendor-shaders`
-in `justfile` re-seeds all 17 examples plus `roc-platform/` and
-`roc-platform/examples/*/`). Everything inside `namespace mltrs` is delivered
-as one undifferentiated engine contract. It is not one thing:
+`mltrs.slang` (collapsed from five per-module files in `006b461`), and `mltrs
+shaders init` writes it into every consumer's `shaders/source/`
+(`VENDORED_MODULES` in `crates/cli/src/build_tasks.rs`; `just vendor-shaders` in
+`justfile` re-seeds all 17 examples plus `roc-platform/examples/*/`). Everything
+inside `namespace mltrs` is delivered as one undifferentiated engine contract.
+It is not one thing:
 
 | section in `mltrs.slang` | example crates using it | engine coupling |
 |---|---|---|
@@ -831,9 +832,7 @@ the things that are in fact being copied.
 **Why it's tolerable today.** Nothing ships from this repo and there is no
 outside consumer, so the oversized public surface costs nothing yet. Every
 example's seeded `mltrs.slang` (and both `roc-platform` copies) is
-byte-identical to `crates/cli/vendor/mltrs.slang` (though
-`roc-platform/shaders/source/mltrs/` still holds stale pre-collapse files, since
-`shaders init` does not delete old subdirectories). The hand-duplicated shared
+byte-identical to `crates/cli/vendor/mltrs.slang`. The hand-duplicated shared
 modules are two files across three crates, and `ray_march.slang`'s drift so far
 is only comment formatting. The bill arrives the first time an external consumer
 pins against `MVPMatrices`, or the first time a real logic edit lands in one
@@ -1672,23 +1671,149 @@ however, links against a prebuilt `roc-platform` host library
 gated solely on `cfg!(debug_assertions)` in the Rust renderer is permanently off
 for Roc users unless also duplicated in Roc or controlled at runtime.
 
-**Why it's tolerable today.** `roc-platform` at HEAD only runs the hardcoded
-`BasicTriangle` game (`roc-platform/src/game.rs`) and does not yet render the
-graphs and index buffers that Roc code can declare through `RenderGraph` and
-`ResourcePlanner`. `EnvConfig` already centralizes startup environment parsing
+**Why it's tolerable today.** The Roc host creates user-supplied index buffers
+and executes Roc render graphs (`roc-platform/src/game.rs`), but
+`RenderGraph.new` checks index bounds in Roc before the host receives them.
+`EnvConfig` already centralizes startup environment parsing
 (`crates/renderer/src/env_config.rs`) and establishes the runtime-override
 pattern with `VKR_SHADER_HOT_RELOAD` / `RendererConfig::shader_hot_reload`.
 
 **Fix.** Add a runtime dev-validation setting in `EnvConfig` (potentially
 unified with entry 5's `VKR_VALIDATION` or a `VKR_DEV_CHECKS` flag, and/or
-exposed in `Game.Init` / `InitConfig`) that defaults to `cfg!(debug_assertions)`
-in Rust binaries and can be enabled at runtime when running against the prebuilt
-Roc platform host, threading it into `validate_indices` (and similar setup
-checks like those in `RuntimeShader::new`). Roc validation already covers index
-bounds: `RenderGraph.new` rejects any index at or past its buffer's vertex count
+exposed in `Game.Init`) that defaults to `cfg!(debug_assertions)` in Rust
+binaries and can be enabled at runtime when running against the prebuilt Roc
+platform host, threading it into `validate_indices` (and similar setup checks
+like those in `RuntimeShader::new`). Roc validation already covers index bounds:
+`RenderGraph.new` rejects any index at or past its buffer's vertex count
 (`check_indices` in `roc-platform/platform/RenderGraphValidate.roc`).
 
 **Done means.** Running a Roc app with dev validation enabled catches an
 out-of-bounds vertex index at index-buffer / graph setup time without
 recompiling the platform host, and disabling it in release skips the $O(N)$
 index scan.
+
+## 25. `roc glue rust_glue` emits `*mut c_void` for single-variant (ZST) tag unions in the host ABI
+
+**The problem.** With `Roc compiler version release-fast-51a69dc7` and its
+bundled `rust_glue`, a single-variant payloadless nominal tag union such as
+`StencilMode := [Disabled]` is laid out by Roc as a 0-byte, 1-aligned ZST when
+embedded in an ABI-reachable struct (such as `RasterState` inside
+`ValidatedRenderGraph.HostGraphicsStages`). `roc glue rust_glue` emits const
+layout assertions expecting 0 bytes (`size_of::<Mode>() == ...` and
+`align_of::<Mode>() == 1`), **while generating `pub stencil: *mut c_void` (8
+bytes, align 8)** on the Rust `#[repr(C)]` struct—causing `roc_platform_abi.rs`
+to fail compilation with `E0080` (`size mismatch` and `alignment mismatch`).
+Types only listed in `exposes` without appearing in `provides` or `hosted`
+signatures are unaffected because `rust_glue` omits them from
+`roc_platform_abi.rs`.
+
+**Why it's tolerable today.** `RasterState.roc` removes the `stencil` field
+entirely until the Roc host supports stencil buffers, so no single-variant tag
+union crosses the `roc-platform` host ABI.
+
+**Fix.** Avoid single-variant / 0-byte tag unions in types reachable from
+`provides` or `hosted` in `roc-platform/platform/main.roc` (either omit constant
+fields from wire structs in `ValidatedRenderGraph.roc`, or only expose multi-case
+enums across FFI) until upstream `rust_glue` emits a 0-sized Rust representation
+instead of `*mut c_void`.
+
+**Done means.** Either upstream `rust_glue` handles single-variant tag unions
+with matching Rust size/alignment assertions, or any re-introduced `StencilMode`
+crosses the ABI only once it carries multiple variants (`Disabled`, `Write(U8)`,
+`TestEqual(U8)`).
+
+## 26. Remove legacy non-bindless descriptor texture support (`Texture2D` / `RWTexture2D` fields in `ParameterBlock`)
+
+**The problem.** All 17 Rust examples (`docs/bindless.md`) and all Roc shader
+codegen (`docs/roc_shader_codegen.md`) already use bindless texture handles
+(`Sampler2D.Handle` and `RWTexture2D.Handle` stored as 8-byte uniform/push
+fields) exclusively. However, `mltrs-slang-reflection`, Rust CLI codegen
+(`crates/cli/src/build_tasks.rs`), and `mltrs-renderer` still carry the older
+per-pipeline descriptor-bound texture plumbing: `StructField::Resource`
+(`Texture2D` / `RWTexture2D`), `ReflectedBindingType::{Texture,
+CombinedTextureSampler, StorageImage, Sampler}`, `Resources` texture/storage
+fields, `texture_handles` / `storage_texture_handles` on
+`PipelineConfig` / `PipelineConfigBuilder` / `ComputePipelineConfig` /
+`ComputePipelineConfigBuilder`, and `LayoutDescription::{Texture, StorageImage}`
+in `create_descriptor_sets`—which `Renderer::create_picking_pipeline` already
+hardcodes to `&[], &[]` rather than supporting.
+
+**Why it's tolerable today.** No example or render-graph node uses
+descriptor-bound textures; only one alignment test fixture
+(`crates/cli/fixtures/alignment/handle_params.compute.slang`) still includes a
+descriptor `RWTexture2D<float4>` alongside bindless handles, and picking shaders
+document that bound descriptor textures are unsupported.
+
+**Fix.** Reject `Texture2D` / `RWTexture2D` / `SamplerState` descriptor fields
+in `ParameterBlock`s directly in `mltrs-slang-reflection` with a diagnostic
+pointing to `Sampler2D.Handle` and `RWTexture2D.Handle` (mirroring the existing
+push-block and `StructuredBuffer` diagnostics); migrate
+`handle_params.compute.slang` to `RWTexture2D<float4>.Handle`; and delete
+`StructField::Resource`, `Resources` texture/storage fields,
+`texture_handles` / `storage_texture_handles` on pipeline configs/builders, and
+non-UBO `LayoutDescription` arms in `mltrs-renderer`.
+
+**Done means.** Slang reflection rejects descriptor-bound textures with a
+clear `Sampler2D.Handle` / `RWTexture2D.Handle` hint, pipeline configs only
+bind their uniform buffer descriptor(s) plus the global bindless heap, and no
+dead descriptor-bound texture plumbing remains in `slang-reflection`, `cli`, or
+`renderer`.
+
+## 27. Static bindless sampled textures in the Roc resource planner and host
+
+**Near-term priority.**
+
+**The problem.** Bindless `Sampler2D.Handle` is the texture mechanism in both
+Rust and Roc. In Roc, `ResourcePlanner.texture` (`GraphTex`) declares only
+graph-owned storage textures that passes write or ping-pong. Display, 2D, and
+model shaders also need static sampled textures uploaded once at setup: the
+Rust `suzanne`, `viking_room`, and `depth_texture` examples load KTX2 assets,
+`multi_mesh` uploads procedural RGBA textures, and `watercolor` initializes
+`paper_height` (`sprite_batch` and `space_invaders` also sample setup KTX2
+textures on the direct draw path). Rust render graphs lower these to
+`GraphDesc::imports`, which the plain path binds through
+`PlainBindings::imports`. The Roc planner has no way to declare one.
+
+The planner used to have `imported_texture(planner, Str)`, which declared an
+import by name only. It carried no KTX2 bytes or pixels, and the host rejected
+every graph that used it. It was removed with `SampledTexSource.Imported`,
+`ImportedTex`, `PlannedImport`, and `HostGraph.import_decls`.
+`RenderGraphDesc` keeps an empty `import_decls` list and `ResourceRef.External`
+for parity with Rust's `GraphDesc`.
+
+**Why it's tolerable today.** The Roc examples only sample graph textures or
+use vertex colors.
+
+**Fix.** Add planner declarations for KTX2 bytes and for RGBA pixel textures,
+with sampler and texture options. Carry them in `HostGraph`, upload them in
+`roc-platform` through `mltrs::ktx` and the renderer's `create_texture*`
+constructors, and bind each `BindlessHandle<Sampler2D>` into
+`PlainBindings::imports`. Give each declaration a `Provenance` like every other
+planner table.
+
+**Done means.** A Roc example samples a KTX2 texture and a procedural RGBA
+texture declared through `ResourcePlanner`, and runs under `just roc-platform
+test`.
+
+## 28. Stencil support in the Roc host
+
+**The problem.** Roc's `RasterState` has no stencil field, and the host
+creates every pipeline with `StencilMode::DISABLED`. `RocGame` initializes
+Vulkan with `needs_stencil = false` before `roc_config` runs, so the depth
+buffer has no stencil component. An enabled Rust `StencilMode` needs the
+`StencilSupport` token that only a stencil-capable depth buffer provides.
+
+**Why it's tolerable today.** No Roc example uses stencil. A Roc
+`StencilMode := [Disabled]` placeholder would hit entry 25, so the field was
+removed rather than narrowed.
+
+**Fix.** Let the app request stencil before the renderer starts, for example a
+`needs_stencil : Bool` in `Game.Init`, which the host reads before it creates
+the device. Then restore a multi-variant
+`StencilMode := [Disabled, Write(U8), TestEqual(U8)]` on `RasterState`, and
+reject enabled modes at setup when the app did not request stencil, or make
+the request part of the type.
+
+**Done means.** A Roc example draws with `Write` and `TestEqual` stencil modes
+and runs under `just roc-platform test`, and `Disabled` needs no stencil
+buffer.
