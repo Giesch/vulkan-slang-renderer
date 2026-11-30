@@ -42,7 +42,7 @@ Each entry states what's wrong, why it's tolerable today, and what "done" means.
 - **18.** [Reference-counted handles instead of copied buffer slot keys](#18-reference-counted-handles-instead-of-copied-buffer-slot-keys) — **open**: `validate_buffers` still runs per execute across split buffer slot kinds; real handle drops do not yet reclaim renderer slots
 - **19.** [Borrow upload frame inputs instead of cloning into a Vec](#19-borrow-upload-frame-inputs-instead-of-cloning-into-a-vec) — unnecessary per-frame allocation and copy
 - **23.** [Profile zeroed-holes packing vs. step-by-step `AssemblyProgram` splicing for split uniform/push blocks](#23-profile-zeroed-holes-packing-vs-step-by-step-assemblyprogram-splicing-for-split-uniformpush-blocks) — **open, deferred**: `AssemblyProgram` now runs in `PreparedPlainRenderGraph` and Roc codegen emits split `*Data`/`*Bindings`/`BlockSchema` blocks, but `roc-platform` still draws one hardcoded triangle rather than a multi-draw Roc scene
-- **24.** [Runtime flag for dev-time bounds and resource validation in prebuilt hosts](#24-runtime-flag-for-dev-time-bounds-and-resource-validation-in-prebuilt-hosts) — **open, scope changed**: the index bounds scan and `RuntimeShader::new` / `RuntimeComputeShader::new` interface re-checks are gated on `cfg!(debug_assertions)` (`validate_pipeline_resources` stays unconditional), while the `RenderGraphValidate.roc` fallback does not exist today
+- **24.** [Runtime flag for dev-time bounds and resource validation in prebuilt hosts](#24-runtime-flag-for-dev-time-bounds-and-resource-validation-in-prebuilt-hosts) — **open, scope changed**: the index bounds scan and `RuntimeShader::new` / `RuntimeComputeShader::new` interface re-checks remain gated on `cfg!(debug_assertions)` (`validate_pipeline_resources` stays unconditional); Roc-side `RenderGraphValidate.roc` now checks index bounds, while `roc-platform` still renders only the hardcoded triangle
 - **25.** [`GPURead::read_gpu` implementations each hand-roll their deserialization](#25-gpureadread_gpu-implementations-each-hand-roll-their-deserialization) — **open**: runtime codecs and generated decoders duplicate length checks, report inconsistent type names in errors, and omit error locations
 - **26.** [`transition_image_layout` takes arbitrary layout pairs and panics on unsupported ones](#26-transition_image_layout-takes-arbitrary-layout-pairs-and-panics-on-unsupported-ones) — **open**: replace the two layout parameters with an enum of the four supported transitions so unsupported transitions fail to compile
 
@@ -1280,26 +1280,27 @@ direct-offset packing backed by layout tests.
 
 ## 24. Runtime flag for dev-time bounds and resource validation in prebuilt hosts
 
-> **Current status (`main` `a5c9fa3`, updated for runtime config and debug-only
-> shader interface re-checks): Still open, scope changed.** `validate_indices`
-> already implements the bounds scan
+> **Current status: Still open, scope changed.** `validate_indices` already
+> implements the bounds scan
 > ([`index_buffer.rs:92-122`](../crates/renderer/src/renderer/index_buffer.rs#L92-L122)),
 > and `validate_pipeline_resources` runs unconditionally before Vulkan
 > allocation, but `create_index_buffer` still hardcodes
 > `cfg!(debug_assertions)` and `RuntimeShader::new` /
 > `RuntimeComputeShader::new`
-> ([`runtime.rs`](../crates/renderer/src/shaders/runtime.rs)) now also gate
-> their vertex entry-point and push-slot re-checks on `cfg!(debug_assertions)`.
+> ([`runtime.rs`](../crates/renderer/src/shaders/runtime.rs)) also gate their
+> vertex entry-point and push-slot re-checks on `cfg!(debug_assertions)`.
 > `EnvConfig` lacks a runtime dev-validation switch for the prebuilt release
 > `roc-platform` host — though `EnvConfig`
 > ([`env_config.rs`](../crates/renderer/src/env_config.rs)) now establishes the
 > `cfg!(debug_assertions)`-defaulted runtime override pattern with
-> `VKR_SHADER_HOT_RELOAD` / `RendererConfig::shader_hot_reload`. The
-> `RenderGraphValidate.roc` fallback below does not exist today (Rust
-> `BasicTriangle` owns the hardcoded `[0, 1, 2]` indices at
-> [`roc-platform/src/game.rs:45-52`](../roc-platform/src/game.rs#L45-L52));
-> verify the runtime flag via a controlled invalid-input fixture until Roc
-> exposes a resource API. Historical entry follows.
+> `VKR_SHADER_HOT_RELOAD` / `RendererConfig::shader_hot_reload`. On the Roc
+> side, `RenderGraph.new` now checks index bounds via `check_indices` in
+> [`RenderGraphValidate.roc`](../roc-platform/platform/RenderGraphValidate.roc),
+> while `roc-platform` itself still runs the hardcoded `BasicTriangle`
+> ([`roc-platform/src/game.rs:45-52`](../roc-platform/src/game.rs#L45-L52)) and
+> does not yet render Roc-declared graphs or index buffers; verify the host
+> runtime flag via a controlled invalid-input fixture until the host consumes
+> Roc graphs. Historical entry follows.
 
 **The problem.** In Rust, dev-only checks—such as validating at index buffer
 creation time that every index in `indices` is `< vertex_count` for vertex
