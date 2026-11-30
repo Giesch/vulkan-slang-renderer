@@ -1,4 +1,4 @@
-import pf.ShaderReflection exposing [BlockSchema, ElementPacker, Float3, GraphicsReflection, GraphicsShader, ImmutableBufferBinding, NoPush, PointerAddress, StructType, UniformSlot, UniformSpec]
+import pf.ShaderReflection exposing [BlockSchema, ElementPacker, Float3, GraphicsReflection, GraphicsShader, ImmutableBufferBinding, NoPush, PointerAddress, StructType, UniformSpec]
 
 import Mltrs
 
@@ -31,7 +31,7 @@ BasicTriangle := {}.{
 		packer = { stride: gpu_size, to_bytes }
 
 		schema : BlockSchema(TriangleParamsData, TriangleParamsBindings)
-		schema = {
+		schema = BlockSchema.{
 			name: "TriangleParams",
 			gpu_size: 208,
 			data_size: 192,
@@ -284,16 +284,14 @@ BasicTriangle := {}.{
 	}
 
 	params : UniformSpec(TriangleParamsData, TriangleParamsBindings)
-	params = {
+	params = UniformSpec.{
 		parameter_name: "params",
-		index: 0,
 		schema: TriangleParams.schema,
 	}
 
 	shader : GraphicsShader(
-		{
-			params : UniformSlot(TriangleParamsData, TriangleParamsBindings),
-		},
+		TriangleParamsData,
+		TriangleParamsBindings,
 		NoPush,
 	)
 	shader = GraphicsShader.{
@@ -302,7 +300,7 @@ BasicTriangle := {}.{
 		fragment_spv: fragment_bytes,
 		reflection_json,
 		reflection,
-		uniform_slots: |slots| [slots.params.index()],
+		uniform_spec: params,
 		push: NoPush.{},
 	}
 }

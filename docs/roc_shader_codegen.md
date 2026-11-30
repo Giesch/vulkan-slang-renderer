@@ -68,42 +68,45 @@ exposes:
 - `reflection : GraphicsReflection` or `ComputeReflection`, preserving original
   reflected source, entry-point names, and compute workgroup dimensions;
 - `stages`;
-- one value per `ParameterBlock` global, named after the parameter
-  (`BasicTriangle.params` for `ParameterBlock<TriangleParams> params`), of type
-  `UniformSpec(data, bindings)`: the parameter name, its position among the
-  shader's parameter blocks in descriptor-set-layout order, and the element
-  type's `schema`;
+- one value for the shader's single `ParameterBlock` global, named after the
+  parameter (`BasicTriangle.params` for `ParameterBlock<TriangleParams>
+  params`), of type `UniformSpec(data, bindings)`: the parameter name and the
+  element type's `schema`;
 - one `PushSpec(data, bindings)` value for a `[[vk::push_constant]]` block,
   named after the parameter;
 - `shader`, the pipeline descriptor.
 
-`shader` is a `GraphicsShader(uniforms, push)` for a graphics shader, a
-`GraphicsIndirectShader(uniforms, push)` when the vertex entry point reads
-`SV_DrawIndex`, and a `ComputeShader(uniforms, push)` for a compute shader. The
-three are distinct nominal types, so a pipeline constructor accepts only its
-own kind. Each carries the shader's snake_case `name`, its SPIR-V
-(`vertex_spv` and `fragment_spv`, or `compute_spv`), `reflection_json`,
-`reflection`, compute `workgroup_size`, `push`, and `uniform_slots`.
+Every entry-point shader must declare exactly one non-empty
+`ParameterBlock<T>`, and vertex entry points may not take varying struct
+parameters (pull vertices through a buffer address instead). Slang reflection
+and Roc codegen both enforce these rules.
 
-`uniforms` is a closed record with one `UniformSlot(data, bindings)` field per
-parameter block, named like the module values, and `{}` for none:
+`shader` is a `GraphicsShader(data, bindings, push)` for a graphics shader, a
+`GraphicsIndirectShader(data, bindings, push)` when the vertex entry point
+reads `SV_DrawIndex`, and a `ComputeShader(data, bindings, push)` for a compute
+shader. The three are distinct nominal types, so a pipeline constructor accepts
+only its own kind. Each carries the shader's snake_case `name`, its SPIR-V
+(`vertex_spv` and `fragment_spv`, or `compute_spv`), `reflection_json`,
+`reflection`, compute `workgroup_size`, `uniform_spec`, and `push`.
+
+`data` and `bindings` are the parameter block's split types, and
+`uniform_spec` is the module's `UniformSpec(data, bindings)` value:
 
 ```roc
 shader : GraphicsShader(
-    {
-        params : UniformSlot(TriangleParamsData, TriangleParamsBindings),
-    },
+    TriangleParamsData,
+    TriangleParamsBindings,
     NoPush,
 )
 ```
 
-`uniform_slots : uniforms -> List(U32)` returns the slots' indices in
-descriptor-set-layout order. A record with a missing, extra, or differently
-typed slot fails to typecheck, for zero, one, or many parameter blocks. `push`
-is `NoPush` or the module's `PushSpec`. A parameter named `reflection`,
-`stages`, `shader`, `reflection_json`, or a stage import (`vertex_bytes`,
-`fragment_bytes`, `compute_bytes`), or one that collides with a
-`<snake_type>_type` value, fails generation.
+Pairing a shader descriptor with `UniformSlot(data, bindings)` unifies their
+`(data, bindings)` type parameters, rejecting slots for other block types at
+typecheck time. `push` is `NoPush` or `PushSpec(push_data, push_bindings)`
+(`NoPush.{}` or the module's `PushSpec` value on `shader`). A parameter named
+`reflection`, `stages`, `shader`, `reflection_json`, or a stage import
+(`vertex_bytes`, `fragment_bytes`, `compute_bytes`), or one that collides with
+a `<snake_type>_type` value, fails generation.
 
 Each shader module also exposes one `<snake_type>_type : StructType` value per
 reflected struct type: parameter-block and push-constant element types, nested
@@ -137,11 +140,11 @@ defines:
   into a `GraphBinding`. `BufferBinding` and `ImmutableBufferBinding` widen to
   a `ReadBufferBinding` of the same buffer with `as_read`. A buffer binding's
   `elem` is checked against the field's pointee type;
-- the block descriptors `BlockSchema`, `SchemaField`, `SchemaFieldKind`,
-  `ResourceFieldKind`, `UniformSpec`, `PushSpec`, `NoPush`, and the opaque
-  `UniformSlot(data, bindings)` (`new`, `index`, `schema`);
-- the shader descriptors `GraphicsShader`, `GraphicsIndirectShader`, and
-  `ComputeShader`.
+- the block descriptors `SchemaField`, `SchemaFieldKind`, `ResourceFieldKind`,
+  the nominal `BlockSchema`, `UniformSpec`, `PushSpec`, and `NoPush`, and the
+  opaque `UniformSlot(data, bindings)` (`new`, `index`, `schema`);
+- the nominal shader descriptors `GraphicsShader`, `GraphicsIndirectShader`,
+  and `ComputeShader`, each over `(data, bindings, push)`.
 
 ### Types and packers
 
@@ -224,9 +227,9 @@ fields satisfy the render graph's layout checks: they do not overlap, fit in
 
 A data field whose nested struct contains a pointer or handle fails generation
 (flatten it into the block), as does a generated `<Type>Data` or
-`<Type>Bindings` name that collides with another type. A parameter block of 0
-bytes fails generation, as does a push block that is empty, not a multiple of
-4 bytes, or larger than the 128 bytes Vulkan guarantees.
+`<Type>Bindings` name that collides with another type. An empty parameter
+block fails reflection, and a push block that is empty, not a multiple of 4
+bytes, or larger than the 128 bytes Vulkan guarantees fails generation.
 
 The `ShaderReflection` type names a module may expose and the Roc builtin
 modules and types (`List`, `Str`, `Result`, `U32`, ...) are reserved: a shader
@@ -269,8 +272,8 @@ imported SPIR-V contents and representative reflection from a consumer running
 in another working directory. A block consumer evaluates float3 pointee bytes,
 compact data packing, binding extraction, and reassembles every split block
 from its schema to the exact bytes of the full type's `to_bytes`. It also
-proves missing imports and false byte expectations fail, and that a wrong
-uniform record, a graphics-indirect shader in a graphics pipeline, or a binding
-with another pointee type fails to typecheck. `ROC` defaults to `roc` on
-`PATH`; missing/incompatible compilers fail rather than skip. `just pre-commit`
-runs this gate when `roc` is on `PATH`.
+proves missing imports and false byte expectations fail, and that a uniform
+slot of another block's types, a graphics-indirect shader where a graphics
+shader is expected, or a binding with another pointee type fails to typecheck.
+`ROC` defaults to `roc` on `PATH`; missing/incompatible compilers fail rather
+than skip. `just pre-commit` runs this gate when `roc` is on `PATH`.

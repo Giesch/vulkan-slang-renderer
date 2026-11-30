@@ -32,12 +32,11 @@ import "{{ path }}" as reflection_json : Str
 {%- endif %}
 {%- for block in blocks %}
 {%- match block.kind %}
-{%- when BlockKind::Uniform with { index } %}
+{%- when BlockKind::Uniform %}
 
     {{ block.value }} : UniformSpec({{ block.data_type }}, {{ block.bindings_type }})
-    {{ block.value }} = {
+    {{ block.value }} = UniformSpec.{
         parameter_name: {{ block.parameter_name }},
-        index: {{ index }},
         schema: {{ block.schema }},
     }
 {%- when BlockKind::Push %}
@@ -52,7 +51,8 @@ import "{{ path }}" as reflection_json : Str
 {%- if let Some(shader) = shader %}
 
     shader : {{ shader.kind }}(
-        {{ self.uniforms_type() }},
+        {{ shader.uniform_data_type }},
+        {{ shader.uniform_bindings_type }},
         {{ shader.push_type }},
     )
     shader = {{ shader.kind }}.{
@@ -68,11 +68,7 @@ import "{{ path }}" as reflection_json : Str
         reflection_json,
         reflection,
 {%- endif %}
-{%- if self.uniforms().is_empty() %}
-        uniform_slots: |_| [],
-{%- else %}
-        uniform_slots: |slots| [{{ self.slot_indices() }}],
-{%- endif %}
+        uniform_spec: {{ shader.uniform_value }},
         push: {{ shader.push_value }},
     }
 {%- endif %}
