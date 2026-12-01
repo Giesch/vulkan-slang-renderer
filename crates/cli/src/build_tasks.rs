@@ -566,8 +566,9 @@ struct GeneratedComputeShaderImpl {
 }
 
 impl GeneratedComputeShaderImpl {
-    /// What `pipeline_config()` returns. The push slot is always printed, so a
-    /// generated compute entry never leans on `ComputePipelineConfig`'s default.
+    /// The text of the type returned by `pipeline_config()`.
+    /// Always includes an explicit PushBlock/NoPush slot,
+    /// eg. `ComputePipelineConfig<'a, NoPush>`
     fn config_return_type(&self) -> String {
         let push_slot = match &self.push_constant_type_name {
             Some(block) => format!("PushBlock<{block}>"),
@@ -600,8 +601,9 @@ struct GeneratedShaderImpl {
 }
 
 impl GeneratedShaderImpl {
-    /// What `pipeline_config()` returns. The push slot is always printed, so a
-    /// generated entry never leans on `PipelineConfig`'s default.
+    /// The text of the type returned by `pipeline_config()`.
+    /// Always includes an explicit PushBlock/NoPush slot,
+    /// eg. `PipelineConfig<'a, Graphics, NoPush>`
     fn config_return_type(&self) -> String {
         let push_slot = match &self.push_constant_type_name {
             Some(block) => format!("PushBlock<{block}>"),
