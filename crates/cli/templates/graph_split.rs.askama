@@ -3,7 +3,7 @@
 #[derive(Debug, Clone, Copy)]
 pub struct {{ params_type }}Data {
 {%- for field in data_fields %}
-    pub {{ field.field_name }}: {{ field.type_name }},
+    pub {{ field.field_name }}: {{ field.field_type }},
 {%- endfor %}
 }
 
@@ -38,7 +38,7 @@ pub struct {{ params_type }}Input {
 {%- match class %}
 {%- when GraphFieldClass::Padding %}
 {%- when GraphFieldClass::Data %}
-    pub {{ field.field_name }}: {{ field.type_name }},
+    pub {{ field.field_name }}: {{ field.field_type }},
 {%- when GraphFieldClass::Binding(kind) %}
     pub {{ field.field_name }}: {% match kind %}{% when GraphBindingKind::SampledTex %}SampledTexBinding{% when GraphBindingKind::StorageTex %}StorageTexBinding{% when GraphBindingKind::Buffer with { pointee } %}BufferBinding<{{ pointee }}>{% when GraphBindingKind::ReadBuffer with { pointee } %}ReadBufferBinding<{{ pointee }}>{% when GraphBindingKind::ImmutableBuffer with { pointee } %}ImmutableBufferBinding<{{ pointee }}>{% endmatch %},
 {%- endmatch %}

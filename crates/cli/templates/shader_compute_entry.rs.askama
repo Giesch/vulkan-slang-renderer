@@ -77,7 +77,7 @@ impl TryFrom<{{ def.tag_rust_type() }}> for {{ def.type_name }} {
 {%~ when None -%}
 {%- endmatch -%}
 pub struct {{ def.type_name }} {
-{%~ for field in def.fields +%}    pub {{ field.field_name }}: {{ field.type_name }},
+{%~ for field in def.fields +%}    pub {{ field.field_name }}: {{ field.field_type }},
 {% endfor -%}
 }
 {%- if def.gpu_write() +%}
@@ -93,7 +93,12 @@ const _: () = assert!(std::mem::size_of::<{{ def.type_name }}>() == {{ size }});
 {{ assert_line }}
 {%- endfor %}
 {% endfor %}
-{%- include "gpu_read.rs.askama" %}
+pub struct Resources<'a> {
+{%- for resource in resources %}
+    pub {{ resource.field_name }}: {{ resource.rust_type() }},
+{%- endfor %}
+}
+{% include "gpu_read.rs.askama" %}
 {%- for split in graph_split_defs %}
 {{ split.block() }}
 {% endfor %}

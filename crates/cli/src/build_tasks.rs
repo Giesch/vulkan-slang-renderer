@@ -15,6 +15,10 @@ pub use mltrs_slang_reflection::OptimizationLevel;
 
 use crate::util::relative_path;
 
+mod generated_type;
+
+use generated_type::{GeneratedType, GlamType, TypeId};
+
 #[derive(Debug, Clone)]
 pub struct Config {
     /// whether to write rust code (or only shader spirv & json)
@@ -164,6 +168,7 @@ pub fn write_precompiled_shaders(config: Config) -> anyhow::Result<()> {
             .collect();
 
         let shared_modules = collect_shared_modules(&all_shader_defs);
+        let shared_index = TypeOwnerIndex::shared(&shared_modules)?;
 
         let shader_contexts: Vec<_> = graphics_data
             .iter()
@@ -184,7 +189,8 @@ pub fn write_precompiled_shaders(config: Config) -> anyhow::Result<()> {
             .collect();
 
         for (module_name, module) in &shared_modules {
-            let cross_imports = cross_module_imports(module_name, module, &shared_modules);
+            let cross_imports = cross_module_imports(module_name, module, &shared_index)
+                .with_context(|| format!("{module_name}.slang"))?;
             let mut visible_names = graph_type_names(module);
             visible_names.extend(
                 cross_imports
@@ -231,12 +237,12 @@ pub fn write_precompiled_shaders(config: Config) -> anyhow::Result<()> {
         }
 
         for data in &graphics_data {
-            let file = render_graphics_shader_file(data, &shared_modules, &config.import_root)?;
+            let file = render_graphics_shader_file(data, &shared_index, &config.import_root)?;
             generated_source_files.push(file);
         }
 
         for data in &compute_data {
-            let file = render_compute_shader_file(data, &shared_modules, &config.import_root)?;
+            let file = render_compute_shader_file(data, &shared_index, &config.import_root)?;
             generated_source_files.push(file);
         }
 
@@ -285,7 +291,7 @@ fn add_top_level_rust_modules(
 
     let compute_module_names: Vec<String> = compute_slang_file_names
         .iter()
-        .map(|file_name| file_name.replace(COMPUTE_SHADER_FILE_SUFFIX, "_compute"))
+        .map(|file_name| compute_module_name(&file_name.replace(COMPUTE_SHADER_FILE_SUFFIX, "")))
         .collect();
     let compute_entries: Vec<ShaderAtlasField> = compute_module_names
         .iter()
@@ -334,7 +340,8 @@ fn add_top_level_rust_modules(
 struct GraphicsShaderData {
     shader_name: String,
     defs: GeneratedTypeDefs,
-    vertex_impl_blocks: Vec<VertexImplBlock>,
+    /// the `Resources<'a>` fields, in descriptor set layout order
+    required_resources: Vec<RequiredResource>,
     shader_impl: GeneratedShaderImpl,
     source_file_name: String,
     /// uniform-block element types plus the push block: the types that get a
@@ -348,67 +355,15 @@ fn collect_graphics_shader_data(
     type_to_module: &HashMap<String, String>,
 ) -> GraphicsShaderData {
     let mut defs = GeneratedTypeDefs::default();
-    let mut vertex_impl_blocks = vec![];
-
-    // NOTE vertex/index data is not a Resources field: whether a pipeline owns
-    // its buffers or borrows a shared mesh is a call-site decision, made with
-    // PipelineConfig::with_vertices / with_shared_mesh.
     let mut required_resources = vec![];
 
-    let mut vertex_type_name = None;
-    for vert_param in &reflection_json.vertex_entry_point.parameters {
-        match vert_param {
-            EntryPointParameter::Scalar(ScalarEntryPointParameter::Semantic(_)) => {}
-            EntryPointParameter::Scalar(ScalarEntryPointParameter::Bound(_)) => todo!(),
-
-            EntryPointParameter::Struct(struct_param) => {
-                vertex_type_name = Some(struct_param.type_name.to_string());
-
-                let mut generated_fields = vec![];
-                for field in &struct_param.fields {
-                    if let Some(generated_field) =
-                        gather_struct_defs(field, &mut defs, Some(Alignment::Std140))
-                    {
-                        generated_fields.push(generated_field);
-                    };
-                }
-
-                let def = GeneratedStructDefinition::gpu_layout(
-                    struct_param.type_name.to_string(),
-                    generated_fields,
-                    Some(Alignment::Std140),
-                    None,
-                );
-
-                let layout = vertex_layout(&reflection_json.vertex_entry_point)
-                    .expect("vertex layout")
-                    .expect("vertex entry point struct");
-                assert_eq!(
-                    layout.attributes.len(),
-                    def.fields.len(),
-                    "vertex layout attribute count disagrees with generated fields"
-                );
-                let attribute_descriptions = layout
-                    .attributes
-                    .iter()
-                    .map(|attribute| VertexAttributeDescription {
-                        field_name: attribute.field_name.to_snake_case(),
-                        format: vk_format_name(attribute.format).to_string(),
-                        location: attribute.location,
-                        offset: attribute.offset,
-                    })
-                    .collect();
-                let vert_block = VertexImplBlock {
-                    type_name: def.type_name.clone(),
-                    stride: layout.stride,
-                    attribute_descriptions,
-                };
-                vertex_impl_blocks.push(vert_block);
-
-                defs.struct_defs.push(def);
-            }
-        }
-    }
+    // reflection rejects varying struct inputs on the vertex entry point, so
+    // the only vertex-stage fact codegen needs is whether it reads SV_DrawIndex
+    let draw_kind = if reflection_json.vertex_entry_point.declares_draw_index() {
+        GraphicsDrawKind::GraphicsIndirect
+    } else {
+        GraphicsDrawKind::Graphics
+    };
 
     let mut push_constant_type_name = None;
     for global_parameter in &reflection_json.global_parameters {
@@ -423,14 +378,12 @@ fn collect_graphics_shader_data(
                     &mut defs,
                     &reflection_json.source_file_name,
                 );
-                push_constant_type_name = Some(type_name);
+                push_constant_type_name = Some(TypeId::new(type_name));
             }
         }
     }
 
     defs.struct_defs.reverse();
-
-    defs.struct_defs.push(resources_struct(&required_resources));
 
     let shader_name = reflection_json
         .source_file_name
@@ -446,21 +399,25 @@ fn collect_graphics_shader_data(
             RequiredResourceType::Texture => {
                 resources_texture_fields.push(res.field_name.clone());
             }
-            RequiredResourceType::UniformBuffer(element_type_name) => {
+            RequiredResourceType::UniformBuffer(element_type) => {
                 resources_uniform_buffer_fields.push(res.field_name.clone());
-                params_type_names.push(element_type_name.clone());
+                params_type_names.push(element_type.as_str().to_owned());
             }
             RequiredResourceType::StorageTexture2D => {
                 resources_storage_texture_fields.push(res.field_name.clone());
             }
         }
     }
-    params_type_names.extend(push_constant_type_name.clone());
+    params_type_names.extend(
+        push_constant_type_name
+            .as_ref()
+            .map(|type_id| type_id.as_str().to_owned()),
+    );
 
     let shader_impl = GeneratedShaderImpl {
         shader_name: shader_name.clone(),
         shader_type_name: "Shader".to_string(),
-        vertex_type_name,
+        draw_kind,
         push_constant_type_name,
         resources_texture_fields,
         resources_uniform_buffer_fields,
@@ -473,7 +430,7 @@ fn collect_graphics_shader_data(
     GraphicsShaderData {
         shader_name,
         defs,
-        vertex_impl_blocks,
+        required_resources,
         shader_impl,
         source_file_name: reflection_json.source_file_name.clone(),
         params_type_names,
@@ -483,10 +440,17 @@ fn collect_graphics_shader_data(
 /// Render a graphics shader file, filtering out shared types and adding imports
 fn render_graphics_shader_file(
     data: &GraphicsShaderData,
-    shared_modules: &BTreeMap<String, GeneratedTypeDefs>,
+    shared_index: &TypeOwnerIndex,
     import_root: &str,
 ) -> anyhow::Result<GeneratedFile> {
-    let shared_module_imports = shared_imports_for_shader(&data.defs, shared_modules);
+    let shared_module_imports = shared_imports_for_shader(
+        &data.shader_name,
+        &data.defs,
+        &data.required_resources,
+        data.shader_impl.push_constant_type_name.as_ref(),
+        shared_index,
+    )
+    .with_context(|| data.source_file_name.clone())?;
 
     // Filter out shared types — they're in their own module files
     let local = local_type_defs(&data.defs);
@@ -510,8 +474,8 @@ fn render_graphics_shader_file(
         shared_module_imports,
         enum_defs: local.enum_defs,
         struct_defs: local.struct_defs,
+        resources: data.required_resources.clone(),
         graph_split_defs,
-        vertex_impl_blocks: data.vertex_impl_blocks.clone(),
         shader_impl: data.shader_impl.clone(),
         push_constant_budget: MAX_PUSH_CONSTANT_BYTES,
     }
@@ -572,8 +536,8 @@ struct ShaderAtlasEntryModule {
     shared_module_imports: Vec<SharedModuleImport>,
     enum_defs: Vec<GeneratedEnumDefinition>,
     struct_defs: Vec<GeneratedStructDefinition>,
+    resources: Vec<RequiredResource>,
     graph_split_defs: Vec<GraphSplitDef>,
-    vertex_impl_blocks: Vec<VertexImplBlock>,
     shader_impl: GeneratedShaderImpl,
     push_constant_budget: usize,
 }
@@ -586,6 +550,7 @@ struct ShaderComputeEntryModule {
     shared_module_imports: Vec<SharedModuleImport>,
     enum_defs: Vec<GeneratedEnumDefinition>,
     struct_defs: Vec<GeneratedStructDefinition>,
+    resources: Vec<RequiredResource>,
     graph_split_defs: Vec<GraphSplitDef>,
     shader_impl: GeneratedComputeShaderImpl,
     push_constant_budget: usize,
@@ -615,15 +580,16 @@ struct GeneratedComputeShaderImpl {
     shader_name: String,
     shader_type_name: String,
     workgroup_size: [u32; 3],
-    push_constant_type_name: Option<String>,
+    push_constant_type_name: Option<TypeId>,
     resources_texture_fields: Vec<String>,
     resources_uniform_buffer_fields: Vec<String>,
     resources_storage_texture_fields: Vec<String>,
 }
 
 impl GeneratedComputeShaderImpl {
-    /// What `pipeline_config()` returns. The push slot is always printed, so a
-    /// generated compute entry never leans on `ComputePipelineConfig`'s default.
+    /// The text of the type returned by `pipeline_config()`.
+    /// Always includes an explicit PushBlock/NoPush slot,
+    /// eg. `ComputePipelineConfig<'a, NoPush>`
     fn config_return_type(&self) -> String {
         let push_slot = match &self.push_constant_type_name {
             Some(block) => format!("PushBlock<{block}>"),
@@ -634,51 +600,67 @@ impl GeneratedComputeShaderImpl {
     }
 }
 
+/// Which draw calls a graphics pipeline accepts, decided by whether its vertex
+/// entry point reads `SV_DrawIndex`.
+#[derive(Clone, Copy)]
+enum GraphicsDrawKind {
+    /// direct vertex-count and indexed draws
+    Graphics,
+    /// indexed-indirect draws
+    GraphicsIndirect,
+}
+
 #[derive(Clone)]
 struct GeneratedShaderImpl {
     shader_name: String,
     shader_type_name: String,
-    vertex_type_name: Option<String>,
-    push_constant_type_name: Option<String>,
+    draw_kind: GraphicsDrawKind,
+    push_constant_type_name: Option<TypeId>,
     resources_texture_fields: Vec<String>,
     resources_uniform_buffer_fields: Vec<String>,
     resources_storage_texture_fields: Vec<String>,
 }
 
 impl GeneratedShaderImpl {
-    /// What `pipeline_config()` returns. An indexed shader hands back an
-    /// `IndexedPipelineConfig`, which is not yet a `PipelineConfig`: the caller
-    /// has to pick a vertex source first. A shader with no vertex input is
-    /// already complete.
+    /// The text of the type returned by `pipeline_config()`.
+    /// Always includes an explicit PushBlock/NoPush slot,
+    /// eg. `PipelineConfig<'a, Graphics, NoPush>`
     fn config_return_type(&self) -> String {
         let push_slot = match &self.push_constant_type_name {
             Some(block) => format!("PushBlock<{block}>"),
             None => "NoPush".to_string(),
         };
 
-        match &self.vertex_type_name {
-            Some(vertex_type_name) => {
-                format!("IndexedPipelineConfig<'a, {vertex_type_name}, {push_slot}>")
-            }
-            None => format!("PipelineConfig<'a, NoVertex, DrawVertexCount, {push_slot}>"),
-        }
+        let draw_marker = match self.draw_kind {
+            GraphicsDrawKind::Graphics => "Graphics",
+            GraphicsDrawKind::GraphicsIndirect => "GraphicsIndirect",
+        };
+
+        format!("PipelineConfig<'a, {draw_marker}, {push_slot}>")
     }
 
     /// The matching `PipelineConfigBuilder` terminal call. Must stay in sync
-    /// with [`Self::config_return_type`] — both key off `vertex_type_name`.
+    /// with [`Self::config_return_type`] — both key off `draw_kind`.
     fn build_method(&self) -> &str {
-        if self.vertex_type_name.is_some() {
-            "build_indexed"
-        } else {
-            "build_vertex_count"
+        match self.draw_kind {
+            GraphicsDrawKind::Graphics => "build_graphics",
+            GraphicsDrawKind::GraphicsIndirect => "build_graphics_indirect",
         }
     }
+}
+
+/// The emitted Rust module name for a compute shader, suffixed so
+/// `<name>.compute.slang` does not collide with a shared `<name>.slang` module.
+fn compute_module_name(shader_name: &str) -> String {
+    format!("{shader_name}_compute")
 }
 
 /// Intermediate data collected from a compute shader before rendering
 struct ComputeShaderData {
     shader_name: String,
     defs: GeneratedTypeDefs,
+    /// the `Resources<'a>` fields, in descriptor set layout order
+    required_resources: Vec<RequiredResource>,
     shader_impl: GeneratedComputeShaderImpl,
     source_file_name: String,
     /// uniform-block element types plus the push block: the types that get a
@@ -707,14 +689,12 @@ fn collect_compute_shader_data(
                     &mut defs,
                     &reflection_json.source_file_name,
                 );
-                push_constant_type_name = Some(type_name);
+                push_constant_type_name = Some(TypeId::new(type_name));
             }
         }
     }
 
     defs.struct_defs.reverse();
-
-    defs.struct_defs.push(resources_struct(&required_resources));
 
     let shader_name = reflection_json
         .source_file_name
@@ -730,16 +710,20 @@ fn collect_compute_shader_data(
             RequiredResourceType::Texture => {
                 resources_texture_fields.push(res.field_name.clone());
             }
-            RequiredResourceType::UniformBuffer(element_type_name) => {
+            RequiredResourceType::UniformBuffer(element_type) => {
                 resources_uniform_buffer_fields.push(res.field_name.clone());
-                params_type_names.push(element_type_name.clone());
+                params_type_names.push(element_type.as_str().to_owned());
             }
             RequiredResourceType::StorageTexture2D => {
                 resources_storage_texture_fields.push(res.field_name.clone());
             }
         }
     }
-    params_type_names.extend(push_constant_type_name.clone());
+    params_type_names.extend(
+        push_constant_type_name
+            .as_ref()
+            .map(|type_id| type_id.as_str().to_owned()),
+    );
 
     let shader_impl = GeneratedComputeShaderImpl {
         shader_name: shader_name.clone(),
@@ -752,11 +736,16 @@ fn collect_compute_shader_data(
     };
 
     // Tag struct defs with source module info
-    tag_source_modules(&mut defs, type_to_module, &shader_name);
+    tag_source_modules(
+        &mut defs,
+        type_to_module,
+        &compute_module_name(&shader_name),
+    );
 
     ComputeShaderData {
         shader_name,
         defs,
+        required_resources,
         shader_impl,
         source_file_name: reflection_json.source_file_name.clone(),
         params_type_names,
@@ -766,10 +755,18 @@ fn collect_compute_shader_data(
 /// Render a compute shader file, filtering out shared types and adding imports
 fn render_compute_shader_file(
     data: &ComputeShaderData,
-    shared_modules: &BTreeMap<String, GeneratedTypeDefs>,
+    shared_index: &TypeOwnerIndex,
     import_root: &str,
 ) -> anyhow::Result<GeneratedFile> {
-    let shared_module_imports = shared_imports_for_shader(&data.defs, shared_modules);
+    let module_name = compute_module_name(&data.shader_name);
+    let shared_module_imports = shared_imports_for_shader(
+        &module_name,
+        &data.defs,
+        &data.required_resources,
+        data.shader_impl.push_constant_type_name.as_ref(),
+        shared_index,
+    )
+    .with_context(|| data.source_file_name.clone())?;
 
     let local = local_type_defs(&data.defs);
 
@@ -792,6 +789,7 @@ fn render_compute_shader_file(
         shared_module_imports,
         enum_defs: local.enum_defs,
         struct_defs: local.struct_defs,
+        resources: data.required_resources.clone(),
         graph_split_defs,
         shader_impl: data.shader_impl.clone(),
         push_constant_budget: MAX_PUSH_CONSTANT_BYTES,
@@ -799,7 +797,6 @@ fn render_compute_shader_file(
     .render()
     .unwrap();
 
-    let module_name = format!("{}_compute", data.shader_name);
     let file_name = format!("{module_name}.rs");
     Ok(GeneratedFile {
         relative_path: relative_path(["generated", "shader_atlas", &file_name]),
@@ -959,19 +956,10 @@ fn gather_struct_defs(
         // textures are handled via resources; not a field of the uniform buffer struct
         StructField::Resource(_) => None,
 
-        StructField::Scalar(scalar) => {
-            let field_type = match scalar.scalar_type {
-                ScalarType::Float32 => "f32",
-                ScalarType::Int32 => "i32",
-                ScalarType::Uint32 => "u32",
-                ScalarType::Uint64 => "u64",
-            };
-
-            Some(GeneratedStructFieldDefinition::new(
-                scalar.field_name.to_snake_case(),
-                field_type.to_string(),
-            ))
-        }
+        StructField::Scalar(scalar) => Some(GeneratedStructFieldDefinition::new(
+            scalar.field_name.to_snake_case(),
+            GeneratedType::Scalar(scalar.scalar_type.into()),
+        )),
 
         StructField::Pointer(ptr) => {
             // The pointee struct is emitted like a StructuredBuffer element
@@ -998,14 +986,12 @@ fn gather_struct_defs(
                 ),
             );
 
-            let addr_type = match ptr.access {
-                PointerAccess::ReadWrite => "Addr",
-                PointerAccess::Read => "ReadAddr",
-                PointerAccess::Immutable => "ImmutableAddr",
-            };
             Some(GeneratedStructFieldDefinition::new(
                 ptr.field_name.to_snake_case(),
-                format!("{addr_type}<{}>", ptr.pointee_type.type_name),
+                GeneratedType::Address {
+                    access: ptr.access,
+                    pointee: TypeId::new(ptr.pointee_type.type_name.clone()),
+                },
             ))
         }
 
@@ -1015,18 +1001,18 @@ fn gather_struct_defs(
             // Integer vectors are 4-component only: 2/3-component integer
             // vectors aren't needed and UVec3-style types have the same
             // vec3 padding trap as Vec3 without the existing precedent.
-            let field_type = match (element_type.scalar_type, vector.element_count) {
-                (ScalarType::Float32, 4) => "glam::Vec4",
-                (ScalarType::Float32, 3) => "glam::Vec3",
-                (ScalarType::Float32, 2) => "glam::Vec2",
-                (ScalarType::Uint32, 4) => "glam::UVec4",
-                (ScalarType::Int32, 4) => "glam::IVec4",
+            let glam_type = match (element_type.scalar_type, vector.element_count) {
+                (ScalarType::Float32, 4) => GlamType::Vec4,
+                (ScalarType::Float32, 3) => GlamType::Vec3,
+                (ScalarType::Float32, 2) => GlamType::Vec2,
+                (ScalarType::Uint32, 4) => GlamType::UVec4,
+                (ScalarType::Int32, 4) => GlamType::IVec4,
                 (t, c) => panic!("vector not supported: type: {t:?}, count: {c}"),
             };
 
             Some(GeneratedStructFieldDefinition::new(
                 vector.field_name.to_snake_case(),
-                field_type.to_string(),
+                GeneratedType::Glam(glam_type),
             ))
         }
 
@@ -1072,7 +1058,7 @@ fn gather_struct_defs(
 
             Some(GeneratedStructFieldDefinition::new(
                 struct_field.field_name.to_snake_case(),
-                type_name,
+                GeneratedType::named(type_name),
             ))
         }
 
@@ -1087,9 +1073,13 @@ fn gather_struct_defs(
             // in reversed order to compensate. glam has no integer matrix
             // types, so int4x4 and uint4x4 become arrays of their four rows.
             let field_type = match (scalar.scalar_type, matrix.row_count, matrix.column_count) {
-                (ScalarType::Float32, 4, 4) => "glam::Mat4",
-                (ScalarType::Int32, 4, 4) => "[glam::IVec4; 4]",
-                (ScalarType::Uint32, 4, 4) => "[glam::UVec4; 4]",
+                (ScalarType::Float32, 4, 4) => GeneratedType::Glam(GlamType::Mat4),
+                (ScalarType::Int32, 4, 4) => {
+                    GeneratedType::array(GeneratedType::Glam(GlamType::IVec4), 4)
+                }
+                (ScalarType::Uint32, 4, 4) => {
+                    GeneratedType::array(GeneratedType::Glam(GlamType::UVec4), 4)
+                }
                 (s, r, c) => {
                     panic!(
                         "matrix field '{}' not supported in parameter blocks: \
@@ -1102,46 +1092,39 @@ fn gather_struct_defs(
 
             Some(GeneratedStructFieldDefinition::new(
                 matrix.field_name.to_snake_case(),
-                field_type.to_string(),
+                field_type,
             ))
         }
 
         StructField::Array(array) => {
             let element_type = match array.element_scalar_type {
-                ScalarType::Float32 => "glam::Vec4",
-                ScalarType::Int32 => "glam::IVec4",
-                ScalarType::Uint32 => "glam::UVec4",
+                ScalarType::Float32 => GlamType::Vec4,
+                ScalarType::Int32 => GlamType::IVec4,
+                ScalarType::Uint32 => GlamType::UVec4,
                 ScalarType::Uint64 => unreachable!("rejected by the array reflection gate"),
             };
 
             Some(GeneratedStructFieldDefinition::new(
                 array.field_name.to_snake_case(),
-                format!("[{element_type}; {}]", array.element_count),
+                GeneratedType::array(GeneratedType::Glam(element_type), array.element_count),
             ))
         }
 
-        StructField::DescriptorHandle(handle) => {
-            // a bindless texture handle
-            let shape_marker = match handle.shape {
-                DescriptorHandleShape::Sampler2D => "Sampler2D",
-                DescriptorHandleShape::RwTexture2D => "RwTexture2D",
-            };
-
-            Some(GeneratedStructFieldDefinition::new(
-                handle.field_name.to_snake_case(),
-                format!("BindlessHandle<{shape_marker}>"),
-            ))
-        }
+        // a bindless texture handle
+        StructField::DescriptorHandle(handle) => Some(GeneratedStructFieldDefinition::new(
+            handle.field_name.to_snake_case(),
+            GeneratedType::BindlessHandle(handle.shape),
+        )),
 
         StructField::Enum(enum_field) => {
             try_add_enum_def(&mut defs.enum_defs, &enum_field.enum_type);
 
             // A slang enum is laid out as its tag type, whose alignment equals
-            // its size. The name-based alignment helpers can't know that, so it
-            // travels with the field.
+            // its size. A `Named` field type doesn't record the tag, so the
+            // alignment travels with the field.
             Some(GeneratedStructFieldDefinition::new_with_align(
                 enum_field.field_name.to_snake_case(),
-                enum_field.enum_type.type_name.clone(),
+                GeneratedType::named(enum_field.enum_type.type_name.clone()),
                 enum_field.enum_type.tag_type.size(),
             ))
         }
@@ -1178,9 +1161,9 @@ fn collect_parameter_block(
         let param_name = parameter_block.parameter_name.to_snake_case();
         required_resources.push(RequiredResource {
             field_name: format!("{param_name}_buffer"),
-            resource_type: RequiredResourceType::UniformBuffer(
+            resource_type: RequiredResourceType::UniformBuffer(TypeId::new(
                 parameter_block.element_type.type_name.clone(),
-            ),
+            )),
         })
     }
 }
@@ -1225,35 +1208,6 @@ fn assert_push_constant_size(type_name: &str, size: usize, source_file_name: &st
         {MAX_PUSH_CONSTANT_BYTES}-byte guaranteed budget; move a field behind a BDA pointer \
         (mltrs::Addr<T>) or into the ParameterBlock",
     );
-}
-
-/// The `Resources<'a>` fields for a shader's descriptor-backed resources.
-fn resources_struct(required_resources: &[RequiredResource]) -> GeneratedStructDefinition {
-    let fields = required_resources
-        .iter()
-        .map(|r| {
-            let type_name = match &r.resource_type {
-                RequiredResourceType::Texture => "&'a TextureHandle".to_string(),
-                RequiredResourceType::UniformBuffer(element_type_name) => {
-                    format!("&'a UniformBufferHandle<{element_type_name}>")
-                }
-                RequiredResourceType::StorageTexture2D => "&'a StorageTextureHandle".to_string(),
-            };
-
-            GeneratedStructFieldDefinition::new(r.field_name.clone(), type_name)
-        })
-        .collect();
-
-    // borrowed handles, not GPU bytes: no layout, no derives
-    GeneratedStructDefinition {
-        type_name: "Resources<'a>".to_string(),
-        source_module: None,
-        fields,
-        trait_derives: vec![],
-        alignment: None,
-        expected_size: None,
-        gpu_read: false,
-    }
 }
 
 fn required_resource(field: &StructField) -> Option<RequiredResource> {
@@ -1366,15 +1320,12 @@ impl GeneratedStructDefinition {
             .iter()
             .map(|field| {
                 let name = &field.field_name;
-                if field.synthetic_padding {
-                    format!(
-                        "{name}: [0; {}],",
-                        parse_array_type(&field.type_name).unwrap().1
-                    )
+                if let GeneratedType::BytePadding(length) = field.field_type {
+                    format!("{name}: [0; {length}],")
                 } else {
                     let offset = field.offset.expect("readable field has reflected offset");
                     let end = offset + field.size.expect("readable field has reflected size");
-                    if field.type_name == "glam::Vec3" {
+                    if field.field_type == GeneratedType::Glam(GlamType::Vec3) {
                         format!(
                             "{name}: glam::Vec3::from_array(<[f32; 3] as GPURead>::read_gpu(&bytes[{offset}..{end}])?),"
                         )
@@ -1430,7 +1381,7 @@ impl GeneratedStructDefinition {
             if let Some(size) = field.size {
                 lines.push(format!(
                     "const _: () = assert!(std::mem::size_of::<{}>() == {size});",
-                    field.type_name,
+                    field.field_type,
                 ));
             }
         }
@@ -1442,35 +1393,33 @@ impl GeneratedStructDefinition {
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct GeneratedStructFieldDefinition {
     field_name: String,
-    type_name: String,
-    synthetic_padding: bool,
+    field_type: GeneratedType,
     /// reflected offset within the GPU struct; None for padding fields
     /// and fields outside GPU layout (vertex inputs, CPU-only structs)
     offset: Option<usize>,
     /// reflected size within the GPU struct; None when offset is None
     size: Option<usize>,
-    /// the emitted Rust type's alignment, when the name-based helpers can't
-    /// derive it (generated enums). None means "look it up by type name".
+    /// explicit alignment when `field_type` can't supply it (generated enums,
+    /// whose scalar tag sets both GPU and `#[repr]` Rust alignment). None means
+    /// "derive it from `field_type`".
     rust_align: Option<usize>,
 }
 
 impl GeneratedStructFieldDefinition {
-    fn new(field_name: String, type_name: String) -> Self {
+    fn new(field_name: String, field_type: GeneratedType) -> Self {
         Self {
             field_name,
-            type_name,
-            synthetic_padding: false,
+            field_type,
             offset: None,
             size: None,
             rust_align: None,
         }
     }
 
-    fn new_with_align(field_name: String, type_name: String, rust_align: usize) -> Self {
+    fn new_with_align(field_name: String, field_type: GeneratedType, rust_align: usize) -> Self {
         Self {
             field_name,
-            type_name,
-            synthetic_padding: false,
+            field_type,
             offset: None,
             size: None,
             rust_align: Some(rust_align),
@@ -1479,13 +1428,16 @@ impl GeneratedStructFieldDefinition {
 
     fn padding(index: usize, size: usize) -> Self {
         Self {
-            synthetic_padding: true,
             field_name: format!("_padding_{index}"),
-            type_name: format!("[u8; {size}]"),
+            field_type: GeneratedType::BytePadding(size),
             offset: None,
             size: None,
             rust_align: None,
         }
+    }
+
+    fn is_padding(&self) -> bool {
+        matches!(self.field_type, GeneratedType::BytePadding(_))
     }
 }
 
@@ -1503,48 +1455,32 @@ enum GraphFieldClass<'a> {
 enum GraphBindingKind<'a> {
     SampledTex,
     StorageTex,
-    Buffer { pointee: &'a str },
-    ReadBuffer { pointee: &'a str },
-    ImmutableBuffer { pointee: &'a str },
+    Buffer { pointee: &'a TypeId },
+    ReadBuffer { pointee: &'a TypeId },
+    ImmutableBuffer { pointee: &'a TypeId },
 }
 
-fn classify_graph_field(
-    field: &GeneratedStructFieldDefinition,
-) -> anyhow::Result<GraphFieldClass<'_>> {
-    let name = &field.field_name;
-    if field.synthetic_padding {
-        return Ok(GraphFieldClass::Padding);
-    }
-
-    let kind = match field.type_name.as_str() {
-        "BindlessHandle<Sampler2D>" => GraphBindingKind::SampledTex,
-        "BindlessHandle<RwTexture2D>" => GraphBindingKind::StorageTex,
-        other if other.starts_with("BindlessHandle<") => {
-            anyhow::bail!("field '{name}': unsupported graph resource type '{other}'");
+fn classify_graph_field(field: &GeneratedStructFieldDefinition) -> GraphFieldClass<'_> {
+    let kind = match &field.field_type {
+        GeneratedType::BytePadding(_) => return GraphFieldClass::Padding,
+        GeneratedType::BindlessHandle(DescriptorHandleShape::Sampler2D) => {
+            GraphBindingKind::SampledTex
         }
-
-        other => {
-            for prefix in ["Addr<", "ReadAddr<", "ImmutableAddr<"] {
-                if let Some(rest) = other.strip_prefix(prefix) {
-                    let pointee = rest
-                        .strip_suffix('>')
-                        .expect("addr-typed field name ends with '>'");
-                    let kind = match prefix {
-                        "Addr<" => GraphBindingKind::Buffer { pointee },
-                        "ReadAddr<" => GraphBindingKind::ReadBuffer { pointee },
-                        "ImmutableAddr<" => GraphBindingKind::ImmutableBuffer { pointee },
-                        _ => unreachable!("this match must be in sync with the array above"),
-                    };
-
-                    return Ok(GraphFieldClass::Binding(kind));
-                }
-            }
-
-            return Ok(GraphFieldClass::Data);
+        GeneratedType::BindlessHandle(DescriptorHandleShape::RwTexture2D) => {
+            GraphBindingKind::StorageTex
         }
+        GeneratedType::Address { access, pointee } => match access {
+            PointerAccess::ReadWrite => GraphBindingKind::Buffer { pointee },
+            PointerAccess::Read => GraphBindingKind::ReadBuffer { pointee },
+            PointerAccess::Immutable => GraphBindingKind::ImmutableBuffer { pointee },
+        },
+        GeneratedType::Scalar(_)
+        | GeneratedType::Glam(_)
+        | GeneratedType::Named(_)
+        | GeneratedType::Array { .. } => return GraphFieldClass::Data,
     };
 
-    Ok(GraphFieldClass::Binding(kind))
+    GraphFieldClass::Binding(kind)
 }
 
 /// Finished Rust source for the render-graph split of one params or push struct.
@@ -1595,7 +1531,7 @@ fn graph_split_def(
     let mut assemble_fields = vec![];
 
     for field in &def.fields {
-        let class = classify_graph_field(field)?;
+        let class = classify_graph_field(field);
         assemble_fields.push((field, class));
         match class {
             GraphFieldClass::Padding => {}
@@ -1627,12 +1563,11 @@ fn graph_split_def(
 
     for field in &data_fields {
         anyhow::ensure!(
-            !resource_bearing.contains(graph_field_element_type(&field.type_name))
-                && !is_graph_resource_type(graph_field_element_type(&field.type_name)),
+            !nests_graph_resource(&field.field_type, resource_bearing),
             "render-graph split of '{params_type}': field '{}' nests resource \
             fields through '{}'; flatten them into the parameter block",
             field.field_name,
-            field.type_name,
+            field.field_type,
         );
     }
 
@@ -1673,10 +1608,18 @@ fn graph_type_names(defs: &GeneratedTypeDefs) -> BTreeSet<String> {
         .collect()
 }
 
-fn is_graph_resource_type(ty: &str) -> bool {
-    ["BindlessHandle<", "Addr<", "ReadAddr<", "ImmutableAddr<"]
-        .iter()
-        .any(|prefix| ty.starts_with(prefix))
+/// Whether a field of `field_type` holds a graph resource, directly or through
+/// arrays and the `resource_bearing` structs.
+fn nests_graph_resource(field_type: &GeneratedType, resource_bearing: &BTreeSet<String>) -> bool {
+    let element = field_type.innermost_element();
+    if element.is_graph_resource() {
+        return true;
+    }
+
+    match element {
+        GeneratedType::Named(id) => resource_bearing.contains(id.as_str()),
+        _ => false,
+    }
 }
 
 /// Includes nested structs and arrays of resource-bearing structs.
@@ -1685,11 +1628,11 @@ fn resource_bearing_types(defs: &[GeneratedStructDefinition]) -> BTreeSet<String
     loop {
         let before = result.len();
         for def in defs {
-            if def.fields.iter().any(|field| {
-                let ty = graph_field_element_type(&field.type_name);
-
-                is_graph_resource_type(ty) || result.contains(ty)
-            }) {
+            let bears_resource = def
+                .fields
+                .iter()
+                .any(|field| nests_graph_resource(&field.field_type, &result));
+            if bears_resource {
                 result.insert(def.type_name.clone());
             }
         }
@@ -1698,17 +1641,6 @@ fn resource_bearing_types(defs: &[GeneratedStructDefinition]) -> BTreeSet<String
             return result;
         }
     }
-}
-
-fn graph_field_element_type(mut ty: &str) -> &str {
-    while let Some(inner) = ty.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
-        let Some((element, _)) = inner.rsplit_once(';') else {
-            break;
-        };
-        ty = element.trim();
-    }
-
-    ty
 }
 
 struct GeneratedFile {
@@ -1726,45 +1658,31 @@ fn write_generated_file(config: &Config, source_file: &GeneratedFile) -> anyhow:
     Ok(())
 }
 
+/// One field of a shader's `Resources<'a>`: a borrowed CPU-side handle to a
+/// descriptor-backed resource, with no GPU layout of its own.
 #[derive(Clone)]
-struct VertexImplBlock {
-    type_name: String,
-    /// the stride `vertex_layout` defines; asserted against `size_of`
-    stride: u32,
-    attribute_descriptions: Vec<VertexAttributeDescription>,
-}
-
-#[derive(Clone)]
-struct VertexAttributeDescription {
-    field_name: String,
-    format: String,
-    location: u32,
-    /// the offset `vertex_layout` defines; asserted against `offset_of!`
-    offset: u32,
-}
-
-fn vk_format_name(format: VertexFormat) -> &'static str {
-    match format {
-        VertexFormat::R32Sfloat => "ash::vk::Format::R32_SFLOAT",
-        VertexFormat::R32G32Sfloat => "ash::vk::Format::R32G32_SFLOAT",
-        VertexFormat::R32G32B32Sfloat => "ash::vk::Format::R32G32B32_SFLOAT",
-        VertexFormat::R32G32B32A32Sfloat => "ash::vk::Format::R32G32B32A32_SFLOAT",
-        VertexFormat::R32Sint => "ash::vk::Format::R32_SINT",
-        VertexFormat::R32G32B32A32Sint => "ash::vk::Format::R32G32B32A32_SINT",
-        VertexFormat::R32Uint => "ash::vk::Format::R32_UINT",
-        VertexFormat::R32G32B32A32Uint => "ash::vk::Format::R32G32B32A32_UINT",
-    }
-}
-
 struct RequiredResource {
     field_name: String,
     resource_type: RequiredResourceType,
 }
 
+impl RequiredResource {
+    fn rust_type(&self) -> String {
+        match &self.resource_type {
+            RequiredResourceType::Texture => "&'a TextureHandle".to_string(),
+            RequiredResourceType::UniformBuffer(element_type) => {
+                format!("&'a UniformBufferHandle<{element_type}>")
+            }
+            RequiredResourceType::StorageTexture2D => "&'a StorageTextureHandle".to_string(),
+        }
+    }
+}
+
+#[derive(Clone)]
 enum RequiredResourceType {
     Texture,
     StorageTexture2D,
-    UniformBuffer(String),
+    UniformBuffer(TypeId),
 }
 
 /// Extracts offset and size from a StructField's binding. Only a binding that
@@ -1785,46 +1703,13 @@ fn assert_no_occupied_bytes_dropped(source_field: &StructField) {
     );
 }
 
-/// Parses an emitted Rust array type string `"[T; N]"` into `(T, N)`.
-fn parse_array_type(type_name: &str) -> Option<(&str, usize)> {
-    let inner = type_name.strip_prefix('[')?.strip_suffix(']')?;
-    let (element, count) = inner.rsplit_once("; ")?;
-    Some((element, count.trim().parse().ok()?))
-}
-
 /// Returns the GPU alignment of a generated field, preferring an alignment the
-/// field carries explicitly. A generated enum's type name says nothing about its
-/// tag width, and the by-name fallback would assume 16 for it.
+/// field carries explicitly. A generated enum is a `Named` type, which doesn't
+/// record its tag width and would otherwise fall back to 16.
 fn field_alignment(field: &GeneratedStructFieldDefinition) -> usize {
     field
         .rust_align
-        .unwrap_or_else(|| field_alignment_by_name(&field.type_name))
-}
-
-/// Returns the alignment for a given Rust type name.
-/// These rules are the same for both std140 and std430 for basic types.
-fn field_alignment_by_name(type_name: &str) -> usize {
-    // arrays share their element's alignment in both std140 and std430
-    if let Some((element, _count)) = parse_array_type(type_name) {
-        return field_alignment_by_name(element);
-    }
-
-    match type_name {
-        "glam::Vec4" | "glam::UVec4" | "glam::IVec4" | "glam::Mat4" => 16,
-        "glam::Vec3" => 16, // vec3 has 16-byte alignment in both std140 and std430
-        "glam::Vec2" | "u64" => 8,
-        "f32" | "u32" | "i32" => 4,
-        // Addr<T> / ReadAddr<T> / ImmutableAddr<T> are repr(transparent) over u64
-        s if s.starts_with("Addr<")
-            || s.starts_with("ReadAddr<")
-            || s.starts_with("ImmutableAddr<") =>
-        {
-            8
-        }
-        // a DescriptorHandle is a uint2, which aligns to 8 in std140 and std430
-        s if s.starts_with("BindlessHandle<") => 8,
-        _ => 16, // assume 16 for unknown/struct types
-    }
+        .unwrap_or_else(|| field.field_type.gpu_alignment())
 }
 
 /// Rounds up to the next multiple of alignment
@@ -1832,51 +1717,15 @@ fn align_to(offset: usize, alignment: usize) -> usize {
     offset.div_ceil(alignment) * alignment
 }
 
-/// The actual Rust alignment of an emitted leaf type, or None for generated
-/// struct types (whose #[repr(C, align(N))] matches their GPU alignment by
-/// construction, so their reflected offsets are always placeable).
-fn rust_type_alignment(type_name: &str) -> Option<usize> {
-    if let Some((element, _count)) = parse_array_type(type_name) {
-        return rust_type_alignment(element);
-    }
-
-    Some(match type_name {
-        "f32" => std::mem::align_of::<f32>(),
-        "i32" => std::mem::align_of::<i32>(),
-        "u32" => std::mem::align_of::<u32>(),
-        "u64" => std::mem::align_of::<u64>(),
-        "glam::Vec2" => std::mem::align_of::<glam::Vec2>(),
-        "glam::Vec3" => std::mem::align_of::<glam::Vec3>(),
-        "glam::Vec4" => std::mem::align_of::<glam::Vec4>(),
-        // UVec4/IVec4 are repr(C) align-4 (no SIMD), unlike Vec4's align-16;
-        // that's fine — 4 divides every 16-multiple offset, and exact placement
-        // is proven by the emitted offset_of! asserts, which is also why the
-        // generated-file preamble's align_of assert stays Vec4-only.
-        "glam::UVec4" => std::mem::align_of::<glam::UVec4>(),
-        "glam::IVec4" => std::mem::align_of::<glam::IVec4>(),
-        "glam::Mat4" => std::mem::align_of::<glam::Mat4>(),
-        // Addr<T> / ReadAddr<T> / ImmutableAddr<T> are repr(transparent) over u64 for every T
-        s if s.starts_with("Addr<")
-            || s.starts_with("ReadAddr<")
-            || s.starts_with("ImmutableAddr<") =>
-        {
-            std::mem::align_of::<u64>()
-        }
-        // BindlessHandle<T> is repr(transparent) over u64 for every T
-        s if s.starts_with("BindlessHandle<") => std::mem::align_of::<u64>(),
-        _ => return None,
-    })
-}
-
 /// A reflected offset that isn't a multiple of the emitted Rust type's alignment
 /// cannot be reproduced with a #[repr(C)] field of that type — unreachable under
 /// std140/std430, so it means a non-std GPU layout leaked into codegen.
 fn check_rust_placeable(gen_field: &GeneratedStructFieldDefinition, expected_offset: usize) {
-    // an explicit alignment wins: a generated enum's type name isn't in the
-    // by-name table, which would otherwise skip the check entirely
+    // an explicit alignment wins: a generated enum is `Named`, for which
+    // `rust_alignment()` returns `None` and would otherwise skip the check
     let alignment = gen_field
         .rust_align
-        .or_else(|| rust_type_alignment(&gen_field.type_name));
+        .or_else(|| gen_field.field_type.rust_alignment());
 
     if let Some(align) = alignment
         && !expected_offset.is_multiple_of(align)
@@ -1884,7 +1733,7 @@ fn check_rust_placeable(gen_field: &GeneratedStructFieldDefinition, expected_off
         panic!(
             "field '{}' has reflected offset {expected_offset}, which is not a multiple of \
             {}'s Rust alignment ({align}); non-std GPU layout detected",
-            gen_field.field_name, gen_field.type_name,
+            gen_field.field_name, gen_field.field_type,
         );
     }
 }
@@ -2049,52 +1898,79 @@ fn reflect_slang_module_types(shaders_source_dir: &Path) -> HashMap<String, Stri
 /// Only types with a supported, wholly data-only representation get a decoder.
 /// Resolve nested types before splitting definitions into shared modules.
 fn mark_readable_structs(defs: &mut GeneratedTypeDefs) {
-    // Match the runtime GPURead codecs. A packed Vec3 field is decoded below
+    // Match the runtime GPURead codecs. A packed Vec3 field is decoded
     // from exactly 12 bytes; Vec3 arrays remain excluded because their std430
     // element stride is 16 bytes.
-    let mut readable: HashSet<String> = [
-        "f32",
-        "i32",
-        "u32",
-        "u64",
-        "glam::Vec2",
-        "glam::Vec4",
-        "glam::IVec4",
-        "glam::UVec4",
-        "glam::Mat4",
-    ]
-    .into_iter()
-    .map(str::to_owned)
-    .collect();
-    readable.extend(defs.enum_defs.iter().map(|def| def.type_name.clone()));
+    let mut readable_named: HashSet<String> = defs
+        .enum_defs
+        .iter()
+        .map(|def| def.type_name.clone())
+        .collect();
     loop {
         let mut changed = false;
         for def in &mut defs.struct_defs {
             if def.gpu_read || def.alignment.is_none() {
                 continue;
             }
+
             let Some(size) = def.expected_size else {
                 continue;
             };
-            if def.fields.iter().all(|field| {
-                field.synthetic_padding
-                    || (field
-                        .offset
-                        .zip(field.size)
-                        .is_some_and(|(offset, length)| {
-                            offset.checked_add(length).is_some_and(|end| end <= size)
-                        })
-                        && (readable.contains(graph_field_element_type(&field.type_name))
-                            || (field.type_name == "glam::Vec3" && field.size == Some(12))))
-            }) {
+
+            let all_fields_readable = def
+                .fields
+                .iter()
+                .all(|field| field_is_readable(field, size, &readable_named));
+            if all_fields_readable {
                 def.gpu_read = true;
-                readable.insert(def.type_name.clone());
+                readable_named.insert(def.type_name.clone());
                 changed = true;
             }
         }
+
         if !changed {
             break;
         }
+    }
+}
+
+/// Whether `field` of a struct of `struct_size` bytes can be decoded from its
+/// reflected byte range. Padding is zero-initialized rather than decoded.
+fn field_is_readable(
+    field: &GeneratedStructFieldDefinition,
+    struct_size: usize,
+    readable_named: &HashSet<String>,
+) -> bool {
+    if field.is_padding() {
+        return true;
+    }
+
+    let in_bounds = field
+        .offset
+        .zip(field.size)
+        .is_some_and(|(offset, length)| {
+            offset
+                .checked_add(length)
+                .is_some_and(|end| end <= struct_size)
+        });
+    if !in_bounds {
+        return false;
+    }
+
+    let packed_vec3 =
+        field.field_type == GeneratedType::Glam(GlamType::Vec3) && field.size == Some(12);
+    if packed_vec3 {
+        return true;
+    }
+
+    match field.field_type.innermost_element() {
+        GeneratedType::Scalar(_) => true,
+        GeneratedType::Glam(glam_type) => *glam_type != GlamType::Vec3,
+        GeneratedType::Named(id) => readable_named.contains(id.as_str()),
+        GeneratedType::Address { .. }
+        | GeneratedType::BindlessHandle(_)
+        | GeneratedType::BytePadding(_) => false,
+        GeneratedType::Array { .. } => unreachable!("innermost_element removes every array layer"),
     }
 }
 
@@ -2122,6 +1998,7 @@ fn tag_source_modules(
     }
 }
 
+#[derive(Debug)]
 struct SharedModuleImport {
     module_name: String,
     type_names: Vec<String>,
@@ -2197,101 +2074,172 @@ fn collect_shared_modules(
     modules
 }
 
-/// Determine which shared modules a shader needs to import, and which type names.
-/// Only imports types directly referenced by local (non-shared) struct fields.
-fn shared_imports_for_shader(
-    defs: &GeneratedTypeDefs,
-    shared_modules: &BTreeMap<String, GeneratedTypeDefs>,
-) -> Vec<SharedModuleImport> {
-    let mut imports: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+/// Maps each generated type visible to an emitted module back to the module
+/// that defines it. Contains all shared-module definitions plus at most one
+/// shader's local definitions: local types are never pooled across shaders,
+/// because unrelated shaders can define different types with the same name.
+#[derive(Debug, Clone, Default)]
+struct TypeOwnerIndex {
+    owners: BTreeMap<TypeId, TypeOwner>,
+}
 
-    // Check which shared types are directly referenced by local struct fields.
-    // Enums have no fields, so they are only ever import targets, never sources.
-    for def in &defs.struct_defs {
-        if def.source_module.is_some() {
-            continue; // skip shared types themselves
-        }
-        for field in &def.fields {
-            for (module_name, module) in shared_modules {
-                for module_def in &module.struct_defs {
-                    // Check exact match or contained within generic type (e.g., CpuUpdatedBufferHandle<Cube>)
-                    if field.type_name == module_def.type_name
-                        || field.type_name.contains(&module_def.type_name)
-                    {
-                        imports
-                            .entry(module_name.clone())
-                            .or_default()
-                            .insert(module_def.type_name.clone());
-                    }
-                }
+#[derive(Debug, Clone)]
+struct TypeOwner {
+    module_name: String,
+    kind: DefinitionKind,
+}
 
-                // exact match only: an enum is never a generic argument (a pointee
-                // must be a struct) nor an array element, and short enum names are
-                // exactly the substrings likeliest to collide — `contains` would
-                // import an enum `View` for a field of type `DebugView`
-                for module_def in &module.enum_defs {
-                    if field.type_name == module_def.type_name {
-                        imports
-                            .entry(module_name.clone())
-                            .or_default()
-                            .insert(module_def.type_name.clone());
-                    }
-                }
-            }
+#[derive(Debug, Clone, Copy)]
+enum DefinitionKind {
+    Struct,
+    Enum,
+}
+
+impl DefinitionKind {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Struct => "a struct",
+            Self::Enum => "an enum",
         }
     }
+}
 
-    imports
-        .into_iter()
-        .map(|(module_name, type_names)| SharedModuleImport {
-            module_name,
-            type_names: type_names.into_iter().collect(),
-        })
-        .collect()
+impl TypeOwnerIndex {
+    /// Indexes definitions hoisted into shared modules. Rejects a type name
+    /// owned by two shared modules or used for both a struct and an enum.
+    /// (`reflect_slang_module_types` keys its `type_name -> module_name` map by
+    /// bare name, so duplicate shared declarations that already collided there
+    /// cannot be detected here.)
+    fn shared(shared_modules: &BTreeMap<String, GeneratedTypeDefs>) -> anyhow::Result<Self> {
+        let mut index = Self::default();
+        for (module_name, module) in shared_modules {
+            index.insert_defs(module_name, module)?;
+        }
+
+        Ok(index)
+    }
+
+    /// Returns a copy of this index extended with `defs`'s local definitions
+    /// (those not hoisted into shared modules), owned by `module_name`.
+    /// Rejects any name that collides with a shared definition.
+    fn with_local_defs(&self, module_name: &str, defs: &GeneratedTypeDefs) -> anyhow::Result<Self> {
+        let mut index = self.clone();
+        index.insert_defs(module_name, &local_type_defs(defs))?;
+
+        Ok(index)
+    }
+
+    fn insert_defs(&mut self, module_name: &str, defs: &GeneratedTypeDefs) -> anyhow::Result<()> {
+        let struct_names = defs
+            .struct_defs
+            .iter()
+            .map(|def| (&def.type_name, DefinitionKind::Struct));
+        let enum_names = defs
+            .enum_defs
+            .iter()
+            .map(|def| (&def.type_name, DefinitionKind::Enum));
+        for (type_name, kind) in struct_names.chain(enum_names) {
+            let owner = TypeOwner {
+                module_name: module_name.to_owned(),
+                kind,
+            };
+            if let Some(existing) = self.owners.insert(TypeId::new(type_name.clone()), owner) {
+                anyhow::bail!(
+                    "generated type name '{type_name}' is defined as {} in module '{}' \
+                    and as {} in module '{module_name}'",
+                    existing.kind.label(),
+                    existing.module_name,
+                    kind.label(),
+                );
+            }
+        }
+
+        Ok(())
+    }
+
+    /// The imports `module_name` needs for `roots`, grouped and sorted by owning
+    /// module. Roots `module_name` owns itself need no import.
+    fn imports_for<'a>(
+        &self,
+        module_name: &str,
+        roots: impl IntoIterator<Item = &'a TypeId>,
+    ) -> anyhow::Result<Vec<SharedModuleImport>> {
+        let mut imports: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        for root in roots {
+            let Some(owner) = self.owners.get(root) else {
+                anyhow::bail!(
+                    "module '{module_name}' references generated type '{root}', which is \
+                    not defined locally or in any shared module"
+                );
+            };
+
+            let same_module = owner.module_name == module_name;
+            if same_module {
+                continue;
+            }
+
+            imports
+                .entry(owner.module_name.clone())
+                .or_default()
+                .insert(root.as_str().to_owned());
+        }
+
+        let imports = imports
+            .into_iter()
+            .map(|(module_name, type_names)| SharedModuleImport {
+                module_name,
+                type_names: type_names.into_iter().collect(),
+            })
+            .collect();
+
+        Ok(imports)
+    }
+}
+
+/// Generated types referenced by the fields of `struct_defs`, without
+/// traversing into those types' own fields.
+fn field_dependencies(struct_defs: &[GeneratedStructDefinition]) -> impl Iterator<Item = &TypeId> {
+    struct_defs
+        .iter()
+        .flat_map(|def| &def.fields)
+        .filter_map(|field| field.field_type.dependency())
+}
+
+/// Shared-module imports needed by one shader's emitted module. In addition to
+/// types referenced by local struct fields, `Resources<'a>` uniform-buffer
+/// handles and the push-constant block can reference shared types directly even
+/// when no local struct field uses them.
+fn shared_imports_for_shader(
+    module_name: &str,
+    defs: &GeneratedTypeDefs,
+    required_resources: &[RequiredResource],
+    push_constant_type: Option<&TypeId>,
+    shared_index: &TypeOwnerIndex,
+) -> anyhow::Result<Vec<SharedModuleImport>> {
+    let local_index = shared_index.with_local_defs(module_name, defs)?;
+    let local = local_type_defs(defs);
+    let uniform_buffer_elements = required_resources
+        .iter()
+        .filter_map(|resource| match &resource.resource_type {
+            RequiredResourceType::UniformBuffer(element_type) => Some(element_type),
+            RequiredResourceType::Texture | RequiredResourceType::StorageTexture2D => None,
+        });
+    let roots = field_dependencies(&local.struct_defs)
+        .chain(uniform_buffer_elements)
+        .chain(push_constant_type);
+
+    local_index.imports_for(module_name, roots)
 }
 
 /// Determine cross-module imports for a shared module.
 /// For example, ray_march_camera.rs needs to import Projection from projection.rs.
+/// A shared module can only depend on other shared modules.
 fn cross_module_imports(
     module_name: &str,
     module: &GeneratedTypeDefs,
-    all_shared_modules: &BTreeMap<String, GeneratedTypeDefs>,
-) -> Vec<SharedModuleImport> {
-    let mut imports: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-
-    for def in &module.struct_defs {
-        for field in &def.fields {
-            for (other_module, other) in all_shared_modules {
-                if other_module == module_name {
-                    continue;
-                }
-                for other_def in &other.struct_defs {
-                    if field.type_name == other_def.type_name {
-                        imports
-                            .entry(other_module.clone())
-                            .or_default()
-                            .insert(other_def.type_name.clone());
-                    }
-                }
-                for other_def in &other.enum_defs {
-                    if field.type_name == other_def.type_name {
-                        imports
-                            .entry(other_module.clone())
-                            .or_default()
-                            .insert(other_def.type_name.clone());
-                    }
-                }
-            }
-        }
-    }
-
-    imports
-        .into_iter()
-        .map(|(module_name, type_names)| SharedModuleImport {
-            module_name,
-            type_names: type_names.into_iter().collect(),
-        })
-        .collect()
+    shared_index: &TypeOwnerIndex,
+) -> anyhow::Result<Vec<SharedModuleImport>> {
+    shared_index.imports_for(module_name, field_dependencies(&module.struct_defs))
 }
 
 #[derive(Template)]
@@ -2366,16 +2314,310 @@ mod tests {
         });
     }
 
-    fn graph_test_def(name: &str, fields: &[(&str, &str)]) -> GeneratedStructDefinition {
+    fn named(name: &str) -> GeneratedType {
+        GeneratedType::named(name)
+    }
+
+    fn address(access: PointerAccess, pointee: &str) -> GeneratedType {
+        GeneratedType::Address {
+            access,
+            pointee: TypeId::new(pointee),
+        }
+    }
+
+    fn sampled_handle() -> GeneratedType {
+        GeneratedType::BindlessHandle(DescriptorHandleShape::Sampler2D)
+    }
+
+    fn f32_type() -> GeneratedType {
+        GeneratedType::Scalar(generated_type::Scalar::F32)
+    }
+
+    fn graph_test_def(name: &str, fields: &[(&str, GeneratedType)]) -> GeneratedStructDefinition {
         GeneratedStructDefinition::gpu_layout(
             name.into(),
             fields
                 .iter()
-                .map(|(name, ty)| GeneratedStructFieldDefinition::new((*name).into(), (*ty).into()))
+                .map(|(name, ty)| GeneratedStructFieldDefinition::new((*name).into(), ty.clone()))
                 .collect(),
             None,
             None,
         )
+    }
+
+    fn test_enum_def(name: &str) -> GeneratedEnumDefinition {
+        GeneratedEnumDefinition {
+            type_name: name.into(),
+            source_module: None,
+            tag_type: EnumTagType::Uint32,
+            cases: vec![GeneratedEnumCase {
+                variant_name: "Only".into(),
+                value: 0,
+            }],
+        }
+    }
+
+    fn shared_test_index(modules: &[(&str, GeneratedTypeDefs)]) -> TypeOwnerIndex {
+        let modules = modules
+            .iter()
+            .map(|(name, defs)| (name.to_string(), defs.clone()))
+            .collect();
+
+        TypeOwnerIndex::shared(&modules).unwrap()
+    }
+
+    fn import_paths(imports: &[SharedModuleImport]) -> Vec<String> {
+        imports.iter().map(SharedModuleImport::use_path).collect()
+    }
+
+    /// The import paths of a shader module whose only definitions are `local`.
+    fn local_shader_imports(
+        module_name: &str,
+        local: Vec<GeneratedStructDefinition>,
+        shared_index: &TypeOwnerIndex,
+    ) -> anyhow::Result<Vec<String>> {
+        let defs = GeneratedTypeDefs {
+            struct_defs: local,
+            enum_defs: vec![],
+        };
+        let imports = shared_imports_for_shader(module_name, &defs, &[], None, shared_index)?;
+
+        Ok(import_paths(&imports))
+    }
+
+    #[test]
+    fn cross_module_imports_follow_pointer_and_array_fields() {
+        let module = GeneratedTypeDefs {
+            struct_defs: vec![graph_test_def(
+                "Scene",
+                &[
+                    ("camera", address(PointerAccess::Immutable, "Camera")),
+                    ("lights", GeneratedType::array(named("Light"), 4)),
+                    ("skins", address(PointerAccess::Immutable, "LightSkin")),
+                ],
+            )],
+            enum_defs: vec![],
+        };
+        let other = GeneratedTypeDefs {
+            struct_defs: vec![
+                graph_test_def("Camera", &[]),
+                graph_test_def("Light", &[]),
+                graph_test_def("LightSkin", &[]),
+                graph_test_def("Unused", &[]),
+            ],
+            enum_defs: vec![],
+        };
+        let shared_index = shared_test_index(&[("scene", module.clone()), ("view", other)]);
+
+        let imports = cross_module_imports("scene", &module, &shared_index).unwrap();
+
+        assert_eq!(
+            import_paths(&imports),
+            ["super::view::{Camera, Light, LightSkin}"]
+        );
+    }
+
+    #[test]
+    fn cross_module_imports_reject_a_dependency_no_shared_module_defines() {
+        let module = GeneratedTypeDefs {
+            struct_defs: vec![graph_test_def(
+                "Scene",
+                &[("skins", address(PointerAccess::Immutable, "LightSkin"))],
+            )],
+            enum_defs: vec![],
+        };
+        let shared_index = shared_test_index(&[("scene", module.clone())]);
+
+        let error = cross_module_imports("scene", &module, &shared_index).unwrap_err();
+
+        let message = format!("{error:#}");
+        assert!(
+            message.contains("'scene'") && message.contains("'LightSkin'"),
+            "{message}"
+        );
+    }
+
+    /// A name-substring or identifier-splitting match would also import
+    /// `Vertex` for these fields.
+    #[test]
+    fn shader_imports_vertex_skinning_without_its_vertex_neighbor() {
+        let mesh = GeneratedTypeDefs {
+            struct_defs: vec![
+                graph_test_def("Vertex", &[]),
+                graph_test_def("VertexSkinning", &[]),
+            ],
+            enum_defs: vec![],
+        };
+        let shared_index = shared_test_index(&[("mesh", mesh)]);
+
+        for field_type in [
+            address(PointerAccess::Immutable, "VertexSkinning"),
+            GeneratedType::array(named("VertexSkinning"), 2),
+        ] {
+            let local = vec![graph_test_def("Params", &[("skins", field_type.clone())])];
+            let imports = local_shader_imports("skinned", local, &shared_index).unwrap();
+            assert_eq!(imports, ["super::mesh::VertexSkinning"], "{field_type}");
+        }
+    }
+
+    #[test]
+    fn shader_imports_enums_and_structs_by_exact_name() {
+        let view = GeneratedTypeDefs {
+            struct_defs: vec![graph_test_def("Camera", &[])],
+            enum_defs: vec![test_enum_def("View"), test_enum_def("DebugView")],
+        };
+        let shared_index = shared_test_index(&[("view", view)]);
+        let local = vec![graph_test_def(
+            "Params",
+            &[("mode", named("DebugView")), ("camera", named("Camera"))],
+        )];
+
+        let imports = local_shader_imports("debug", local, &shared_index).unwrap();
+
+        assert_eq!(imports, ["super::view::{Camera, DebugView}"]);
+    }
+
+    #[test]
+    fn shader_local_definitions_with_the_same_name_stay_independent() {
+        let common = GeneratedTypeDefs {
+            struct_defs: vec![graph_test_def("Common", &[])],
+            enum_defs: vec![],
+        };
+        let shared_index = shared_test_index(&[("common", common)]);
+        let shader_a = vec![
+            graph_test_def("Params", &[("inner", named("Inner"))]),
+            graph_test_def("Inner", &[("value", f32_type())]),
+        ];
+        let shader_b = vec![
+            graph_test_def(
+                "Params",
+                &[("inner", named("Inner")), ("common", named("Common"))],
+            ),
+            graph_test_def("Inner", &[("image", sampled_handle())]),
+        ];
+
+        let imports_a = local_shader_imports("shader_a", shader_a, &shared_index).unwrap();
+        let imports_b = local_shader_imports("shader_b", shader_b, &shared_index).unwrap();
+
+        assert!(imports_a.is_empty(), "{imports_a:?}");
+        assert_eq!(imports_b, ["super::common::Common"]);
+    }
+
+    #[test]
+    fn shader_imports_reject_a_definition_no_visible_module_defines() {
+        let shared_index = shared_test_index(&[]);
+        let local = vec![graph_test_def("Params", &[("inner", named("Inner"))])];
+
+        let error = local_shader_imports("lonely", local, &shared_index).unwrap_err();
+
+        let message = format!("{error:#}");
+        assert!(
+            message.contains("'lonely'") && message.contains("'Inner'"),
+            "{message}"
+        );
+    }
+
+    #[test]
+    fn shared_type_names_have_one_owner() {
+        let modules = BTreeMap::from([
+            (
+                "first".to_string(),
+                GeneratedTypeDefs {
+                    struct_defs: vec![graph_test_def("Shared", &[])],
+                    enum_defs: vec![],
+                },
+            ),
+            (
+                "second".to_string(),
+                GeneratedTypeDefs {
+                    struct_defs: vec![],
+                    enum_defs: vec![test_enum_def("Shared")],
+                },
+            ),
+        ]);
+
+        let error = TypeOwnerIndex::shared(&modules).unwrap_err();
+
+        let message = format!("{error:#}");
+        assert!(
+            message.contains("'Shared'")
+                && message.contains("'first'")
+                && message.contains("'second'"),
+            "{message}"
+        );
+    }
+
+    #[test]
+    fn local_definitions_cannot_shadow_shared_ones() {
+        let common = GeneratedTypeDefs {
+            struct_defs: vec![graph_test_def("Common", &[])],
+            enum_defs: vec![],
+        };
+        let shared_index = shared_test_index(&[("common", common)]);
+        let local = vec![graph_test_def("Common", &[("value", f32_type())])];
+
+        let error = local_shader_imports("shadowing", local, &shared_index).unwrap_err();
+
+        let message = format!("{error:#}");
+        assert!(
+            message.contains("'Common'") && message.contains("'shadowing'"),
+            "{message}"
+        );
+    }
+
+    /// A hoisted `ParameterBlock<SharedParams>` or push-constant struct may
+    /// appear in the shader module solely through `Resources<'a>` or the
+    /// push-block impls, with no local struct field referencing it.
+    #[test]
+    fn uniform_buffer_and_push_block_types_are_import_roots() {
+        let shared = GeneratedTypeDefs {
+            struct_defs: vec![
+                graph_test_def("SharedParams", &[]),
+                graph_test_def("SharedPush", &[]),
+            ],
+            enum_defs: vec![],
+        };
+        let shared_index = shared_test_index(&[("shared", shared)]);
+        let resources = [RequiredResource {
+            field_name: "params_buffer".into(),
+            resource_type: RequiredResourceType::UniformBuffer(TypeId::new("SharedParams")),
+        }];
+
+        let defs = GeneratedTypeDefs::default();
+        let uniform_only =
+            shared_imports_for_shader("render", &defs, &resources, None, &shared_index).unwrap();
+        let push_type = TypeId::new("SharedPush");
+        let push_only =
+            shared_imports_for_shader("render", &defs, &[], Some(&push_type), &shared_index)
+                .unwrap();
+
+        assert_eq!(import_paths(&uniform_only), ["super::shared::SharedParams"]);
+        assert_eq!(import_paths(&push_only), ["super::shared::SharedPush"]);
+    }
+
+    /// `foo.compute.slang` emits `foo_compute.rs`, so the types of a shared
+    /// `foo.slang` are hoisted into `foo.rs` and imported from there.
+    #[test]
+    fn compute_module_is_not_the_shared_module_of_the_same_base_name() {
+        let type_to_module = HashMap::from([("Shared".to_string(), "foo".to_string())]);
+        let mut defs = GeneratedTypeDefs {
+            struct_defs: vec![
+                graph_test_def("Params", &[("shared", named("Shared"))]),
+                graph_test_def("Shared", &[("value", f32_type())]),
+            ],
+            enum_defs: vec![],
+        };
+
+        let module_name = compute_module_name("foo");
+        tag_source_modules(&mut defs, &type_to_module, &module_name);
+        let shared_modules = collect_shared_modules(&[("foo".into(), defs.clone())]);
+        let shared_index = TypeOwnerIndex::shared(&shared_modules).unwrap();
+        let imports =
+            shared_imports_for_shader(&module_name, &defs, &[], None, &shared_index).unwrap();
+
+        assert_eq!(module_name, "foo_compute");
+        assert_eq!(defs.struct_defs[1].source_module.as_deref(), Some("foo"));
+        assert_eq!(import_paths(&imports), ["super::foo::Shared"]);
     }
 
     fn graph_test_split(
@@ -2393,12 +2635,12 @@ mod tests {
     #[test]
     fn graph_analysis_keeps_shader_local_names_separate() {
         let shader_a = [
-            graph_test_def("Params", &[("nested", "Local")]),
-            graph_test_def("Local", &[("value", "f32")]),
+            graph_test_def("Params", &[("nested", named("Local"))]),
+            graph_test_def("Local", &[("value", f32_type())]),
         ];
         let shader_b = [
-            graph_test_def("Params", &[("nested", "Local")]),
-            graph_test_def("Local", &[("image", "BindlessHandle<Sampler2D>")]),
+            graph_test_def("Params", &[("nested", named("Local"))]),
+            graph_test_def("Local", &[("image", sampled_handle())]),
         ];
         assert_eq!(graph_test_split(&shader_a, &["Params"]).unwrap().len(), 1);
         assert!(graph_test_split(&shader_b, &[]).unwrap().is_empty());
@@ -2408,9 +2650,9 @@ mod tests {
     #[test]
     fn graph_nested_resources_are_transitive_and_order_independent() {
         let mut defs = vec![
-            graph_test_def("Params", &[("outer", "Outer")]),
-            graph_test_def("Outer", &[("inner", "Inner")]),
-            graph_test_def("Inner", &[("image", "BindlessHandle<Sampler2D>")]),
+            graph_test_def("Params", &[("outer", named("Outer"))]),
+            graph_test_def("Outer", &[("inner", named("Inner"))]),
+            graph_test_def("Inner", &[("image", sampled_handle())]),
         ];
         for _ in 0..2 {
             let error = graph_test_split(&defs, &["Params"])
@@ -2425,13 +2667,14 @@ mod tests {
     #[test]
     fn graph_resource_arrays_cannot_escape_into_frame_data() {
         for ty in [
-            "[[Inner; 2]; 3]",
-            "[BindlessHandle<Sampler2D>; 2]",
-            "[Addr<f32>; 2]",
+            GeneratedType::array(GeneratedType::array(named("Inner"), 2), 3),
+            GeneratedType::array(sampled_handle(), 2),
+            GeneratedType::array(address(PointerAccess::ReadWrite, "Plain"), 2),
         ] {
             let defs = [
-                graph_test_def("Params", &[("nested", ty)]),
-                graph_test_def("Inner", &[("image", "BindlessHandle<Sampler2D>")]),
+                graph_test_def("Params", &[("nested", ty.clone())]),
+                graph_test_def("Inner", &[("image", sampled_handle())]),
+                graph_test_def("Plain", &[("value", f32_type())]),
             ];
             assert!(graph_test_split(&defs, &["Params"]).is_err(), "{ty}");
         }
@@ -2443,7 +2686,7 @@ mod tests {
             let defs = [
                 graph_test_def(
                     "Params",
-                    &[("value", "f32"), ("image", "BindlessHandle<Sampler2D>")],
+                    &[("value", f32_type()), ("image", sampled_handle())],
                 ),
                 graph_test_def(name, &[]),
             ];
@@ -2459,26 +2702,15 @@ mod tests {
     }
 
     #[test]
-    fn graph_split_reports_classification_then_collision_then_nested_resources() {
+    fn graph_split_reports_collision_before_nested_resources() {
         let mut defs = vec![
             graph_test_def(
                 "Params",
-                &[
-                    ("nested", "Inner"),
-                    ("image", "BindlessHandle<Sampler2D>"),
-                    ("unknown", "BindlessHandle<FutureMarker>"),
-                ],
+                &[("nested", named("Inner")), ("image", sampled_handle())],
             ),
-            graph_test_def("Inner", &[("image", "BindlessHandle<Sampler2D>")]),
+            graph_test_def("Inner", &[("image", sampled_handle())]),
             graph_test_def("ParamsBindings", &[]),
         ];
-        let error = graph_test_split(&defs, &["Params"])
-            .err()
-            .unwrap()
-            .to_string();
-        assert!(error.contains("FutureMarker"), "{error}");
-
-        defs[0].fields.pop();
         let error = graph_test_split(&defs, &["Params"])
             .err()
             .unwrap()
@@ -2501,8 +2733,11 @@ mod tests {
         let mut def = graph_test_def(
             "Params",
             &[
-                ("_padding_hint", "u32"),
-                ("image", "BindlessHandle<Sampler2D>"),
+                (
+                    "_padding_hint",
+                    GeneratedType::Scalar(generated_type::Scalar::U32),
+                ),
+                ("image", sampled_handle()),
             ],
         );
         def.fields
@@ -2516,21 +2751,22 @@ mod tests {
     }
 
     #[test]
-    fn graph_unknown_handle_returns_a_source_qualified_error() {
-        let defs = vec![graph_test_def(
-            "Params",
-            &[("image", "BindlessHandle<FutureMarker>")],
-        )];
+    fn graph_nested_resource_returns_a_source_qualified_error() {
+        let defs = vec![
+            graph_test_def("Params", &[("nested", named("Inner"))]),
+            graph_test_def("Inner", &[("image", sampled_handle())]),
+        ];
         let data = ComputeShaderData {
-            shader_name: "unknown".into(),
-            source_file_name: "unknown.compute.slang".into(),
+            shader_name: "nested".into(),
+            source_file_name: "nested.compute.slang".into(),
             defs: GeneratedTypeDefs {
                 struct_defs: defs,
                 ..Default::default()
             },
+            required_resources: vec![],
             params_type_names: vec!["Params".into()],
             shader_impl: GeneratedComputeShaderImpl {
-                shader_name: "unknown".into(),
+                shader_name: "nested".into(),
                 shader_type_name: "Shader".into(),
                 workgroup_size: [1; 3],
                 push_constant_type_name: None,
@@ -2539,10 +2775,11 @@ mod tests {
                 resources_storage_texture_fields: vec![],
             },
         };
-        let result = render_compute_shader_file(&data, &BTreeMap::new(), "crate");
+        let result = render_compute_shader_file(&data, &TypeOwnerIndex::default(), "crate");
         let error = format!("{:#}", result.err().unwrap());
         assert!(
-            error.contains("unknown.compute.slang") && error.contains("FutureMarker"),
+            error.contains("nested.compute.slang")
+                && error.contains("field 'nested' nests resource"),
             "{error}"
         );
     }
@@ -2716,14 +2953,14 @@ mod tests {
     fn readback_excludes_resource_types_transitively() {
         let mut defs = GeneratedTypeDefs::default();
         for (name, ty) in [
-            ("Outer", "Nested"),
-            ("Nested", "Addr<Data>"),
-            ("Handle", "BindlessHandle<Sampler2D>"),
-            ("Unknown", "Unsupported"),
-            ("Data", "u32"),
-            ("DataOuter", "Data"),
+            ("Outer", named("Nested")),
+            ("Nested", address(PointerAccess::ReadWrite, "Data")),
+            ("Handle", sampled_handle()),
+            ("Unknown", named("Unsupported")),
+            ("Data", GeneratedType::Scalar(generated_type::Scalar::U32)),
+            ("DataOuter", named("Data")),
         ] {
-            let mut field = GeneratedStructFieldDefinition::new("value".into(), ty.into());
+            let mut field = GeneratedStructFieldDefinition::new("value".into(), ty);
             field.offset = Some(0);
             field.size = Some(4);
             defs.struct_defs.push(GeneratedStructDefinition::gpu_layout(
@@ -2748,15 +2985,16 @@ mod tests {
     #[test]
     fn readback_accepts_packed_vec3_fields_but_excludes_vec3_arrays() {
         let mut defs = GeneratedTypeDefs::default();
+        let vec3 = || GeneratedType::Glam(GlamType::Vec3);
         for (name, ty, field_size, size) in [
-            ("Outer", "Float3", 16, 16),
-            ("Array", "[glam::Vec3; 2]", 32, 32),
-            ("Float3", "glam::Vec3", 12, 16),
-            ("Int3", "glam::IVec3", 12, 16),
-            ("Uint3", "glam::UVec3", 12, 16),
-            ("Float4", "glam::Vec4", 16, 16),
+            ("Outer", named("Float3"), 16, 16),
+            ("Array", GeneratedType::array(vec3(), 2), 32, 32),
+            ("Float3", vec3(), 12, 16),
+            // a Vec3 field whose reflected extent includes its trailing pad
+            ("PaddedFloat3", vec3(), 16, 16),
+            ("Float4", GeneratedType::Glam(GlamType::Vec4), 16, 16),
         ] {
-            let mut field = GeneratedStructFieldDefinition::new("value".into(), ty.into());
+            let mut field = GeneratedStructFieldDefinition::new("value".into(), ty);
             field.offset = Some(0);
             field.size = Some(field_size);
             defs.struct_defs.push(GeneratedStructDefinition::gpu_layout(
@@ -2776,6 +3014,85 @@ mod tests {
             .map(|def| def.type_name.as_str())
             .collect();
         assert_eq!(readable, ["Outer", "Float3", "Float4"]);
+    }
+
+    #[test]
+    fn readback_decodes_packed_vec3_and_zeroes_padding() {
+        let mut position = GeneratedStructFieldDefinition::new(
+            "position".into(),
+            GeneratedType::Glam(GlamType::Vec3),
+        );
+        position.offset = Some(0);
+        position.size = Some(12);
+        let mut id = GeneratedStructFieldDefinition::new(
+            "id".into(),
+            GeneratedType::Scalar(generated_type::Scalar::U32),
+        );
+        id.offset = Some(16);
+        id.size = Some(4);
+        let def = GeneratedStructDefinition::gpu_layout(
+            "Point".into(),
+            vec![
+                position,
+                GeneratedStructFieldDefinition::padding(0, 4),
+                id,
+                GeneratedStructFieldDefinition::padding(1, 12),
+            ],
+            Some(Alignment::Std430 {
+                struct_alignment: 16,
+            }),
+            Some(32),
+        );
+
+        assert_eq!(
+            def.read_fields(),
+            [
+                "position: glam::Vec3::from_array(<[f32; 3] as GPURead>::read_gpu(&bytes[0..12])?),",
+                "_padding_0: [0; 4],",
+                "id: GPURead::read_gpu(&bytes[16..20])?,",
+                "_padding_1: [0; 12],",
+            ],
+        );
+    }
+
+    /// A generated enum is a `Named` type, whose fallback GPU alignment is 16;
+    /// its tag alignment must come from the field instead.
+    #[test]
+    fn explicit_field_alignment_takes_precedence() {
+        let enum_field =
+            GeneratedStructFieldDefinition::new_with_align("mode".into(), named("Mode"), 4);
+        let struct_field = GeneratedStructFieldDefinition::new("inner".into(), named("Inner"));
+
+        assert_eq!(field_alignment(&enum_field), 4);
+        assert_eq!(field_alignment(&struct_field), 16);
+    }
+
+    #[test]
+    #[should_panic(expected = "field 'mode' has reflected offset 6")]
+    fn rust_placement_checks_explicit_enum_alignment() {
+        let enum_field =
+            GeneratedStructFieldDefinition::new_with_align("mode".into(), named("Mode"), 4);
+
+        check_rust_placeable(&enum_field, 6);
+    }
+
+    #[test]
+    #[should_panic(expected = "field 'uv' has reflected offset 2")]
+    fn rust_placement_rejects_offsets_misaligned_for_the_glam_type() {
+        let vec2 =
+            GeneratedStructFieldDefinition::new("uv".into(), GeneratedType::Glam(GlamType::Vec2));
+
+        check_rust_placeable(&vec2, 2);
+    }
+
+    /// Vec2's GPU alignment is 8, but glam::Vec2 aligns to 4, so an offset that
+    /// is only a multiple of 4 is still placeable in Rust.
+    #[test]
+    fn rust_placement_uses_the_emitted_glam_alignment() {
+        let vec2 =
+            GeneratedStructFieldDefinition::new("uv".into(), GeneratedType::Glam(GlamType::Vec2));
+
+        check_rust_placeable(&vec2, 4);
     }
 
     // Tests for std140 and std430 alignment edge cases
@@ -2890,24 +3207,6 @@ mod tests {
         });
 
         gather_struct_defs(&field, &mut GeneratedTypeDefs::default(), None);
-    }
-
-    #[test]
-    fn parse_array_type_round_trips_emitted_arrays() {
-        assert_eq!(
-            parse_array_type("[glam::UVec4; 8]"),
-            Some(("glam::UVec4", 8))
-        );
-        assert_eq!(parse_array_type("[glam::Vec4; 4]"), Some(("glam::Vec4", 4)));
-        assert_eq!(parse_array_type("glam::Vec4"), None);
-        assert_eq!(parse_array_type("[glam::Vec4]"), None);
-    }
-
-    #[test]
-    fn array_fields_use_element_alignment() {
-        assert_eq!(field_alignment_by_name("[glam::IVec4; 3]"), 16);
-        assert_eq!(rust_type_alignment("[glam::Vec4; 4]"), Some(16));
-        assert_eq!(rust_type_alignment("[glam::UVec4; 8]"), Some(4));
     }
 
     // an example of incorrect generated code we should catch
@@ -3059,6 +3358,85 @@ mod tests {
         // natural layout would put InnerA.v at 4
         assert_eq!(member_offsets(member_types[4]), vec![(0, 0), (1, 16)]);
         assert_eq!(member_offsets(member_types[6]), vec![(0, 0), (1, 8)]);
+    }
+
+    /// Vertex pulling reads `float3`-bearing vertex structs through
+    /// `ImmutableAddr<T>`. Pins the emitted std430 offsets and pointer strides
+    /// of the three tricky shapes in vertex_pulling_float3.shader.slang; the
+    /// generated `offset_of!` / `size_of` asserts pin the Rust side of the same
+    /// numbers when `alignment_tests` compiles the check crate.
+    #[cfg(not(windows))]
+    #[test]
+    fn vertex_pulling_float3_spirv_layout() {
+        use rspirv::dr::Operand;
+        use rspirv::spirv::{Decoration, Op, StorageClass};
+
+        let search_path = manifest_path(["fixtures", "alignment"]);
+        let reflected = prepare_reflected_shader(
+            "vertex_pulling_float3.shader.slang",
+            search_path.to_str().unwrap(),
+        )
+        .unwrap();
+        assert!(
+            reflected
+                .reflection_json
+                .vertex_entry_point
+                .declares_draw_index()
+        );
+
+        let module = rspirv::dr::load_bytes(&reflected.vertex_shader.shader_bytecode)
+            .expect("failed to parse SPIR-V");
+
+        let struct_ids: Vec<u32> = module
+            .types_global_values
+            .iter()
+            .filter(|inst| inst.class.opcode == Op::TypeStruct)
+            .map(|inst| inst.result_id.unwrap())
+            .collect();
+        let array_stride = |target_id: u32| {
+            module
+                .annotations
+                .iter()
+                .filter(|inst| inst.class.opcode == Op::Decorate)
+                .find_map(|inst| match inst.operands.as_slice() {
+                    [
+                        Operand::IdRef(target),
+                        Operand::Decoration(Decoration::ArrayStride),
+                        Operand::LiteralBit32(stride),
+                    ] if *target == target_id => Some(*stride),
+                    _ => None,
+                })
+                .expect("no ArrayStride on a PhysicalStorageBuffer pointer type")
+        };
+
+        // (member offsets, pointer stride) of every struct-pointee BDA pointer
+        let mut pointee_layouts: Vec<(Vec<(u32, u32)>, u32)> = module
+            .types_global_values
+            .iter()
+            .filter(|inst| inst.class.opcode == Op::TypePointer)
+            .filter_map(|inst| match inst.operands.as_slice() {
+                [
+                    Operand::StorageClass(StorageClass::PhysicalStorageBuffer),
+                    Operand::IdRef(pointee),
+                ] if struct_ids.contains(pointee) => Some((
+                    member_offsets(&module, *pointee),
+                    array_stride(inst.result_id.unwrap()),
+                )),
+                _ => None,
+            })
+            .collect();
+        pointee_layouts.sort();
+
+        assert_eq!(
+            pointee_layouts,
+            vec![
+                // TailVertex: the float tail-packs into the float3's pad
+                (vec![(0, 0), (1, 12)], 16),
+                // PairVertex and WideVertex: the second member aligns to 16
+                (vec![(0, 0), (1, 16)], 32),
+                (vec![(0, 0), (1, 16)], 32),
+            ],
+        );
     }
 
     /// The pointer-chain twin of `pointer_pointee_spirv_layout`: a pointer
@@ -3773,21 +4151,52 @@ float4 fragMain() : SV_Target {
     }
 
     // The guard that recovers the enum sits before the layout-kind match, so it
-    // also intercepts vertex inputs, where there is no uniform binding to carry.
+    // also intercepts varying inputs, where there is no uniform binding to carry.
     #[cfg(not(windows))]
     #[test]
-    fn enum_vertex_inputs_are_rejected() {
+    fn enum_varying_inputs_are_rejected() {
         let source = r#"#language slang 2026
 
-module enum_vertex_input;
+module enum_varying_input;
 
 enum Bad : uint {
     Only = 0,
 }
 
+struct Varying {
+    float3 color;
+    Bad bad;
+}
+
+[shader("vertex")]
+float4 vertMain(uint vertexId : SV_VertexID) : SV_Position {
+    return float4(1.0);
+}
+
+[shader("fragment")]
+float4 fragMain(Varying varying) : SV_Target {
+    return float4(varying.color, 1.0);
+}
+"#;
+        let message = reflect_rejected_shader("enum_varying_input", source);
+        assert!(
+            message.contains("enum field 'bad'") && message.contains("not varying inputs"),
+            "unexpected error message: {message}"
+        );
+    }
+
+    // Vertex data is pulled through buffer device addresses; a varying struct
+    // on the vertex entry point would need fixed-function vertex input, which
+    // the renderer no longer has. The diagnostic names the replacement.
+    #[cfg(not(windows))]
+    #[test]
+    fn vertex_struct_inputs_are_rejected() {
+        let source = r#"#language slang 2026
+
+module vertex_struct_input;
+
 struct Vertex {
     float3 position;
-    Bad bad;
 }
 
 [shader("vertex")]
@@ -3800,9 +4209,14 @@ float4 fragMain() : SV_Target {
     return float4(1.0);
 }
 "#;
-        let message = reflect_rejected_shader("enum_vertex_input", source);
+        let message = reflect_rejected_shader("vertex_struct_input", source);
         assert!(
-            message.contains("enum field 'bad'") && message.contains("not vertex inputs"),
+            message.contains("vertex entry point 'vertMain'")
+                && message.contains("'vertex' (Vertex)")
+                && message.contains("uint vertexId : SV_VertexID")
+                && message.contains("mltrs::ImmutableAddr<Vertex>")
+                && message.contains("mltrs::ReadAddr<Vertex>")
+                && message.contains("mltrs::Addr<Vertex>"),
             "unexpected error message: {message}"
         );
     }
@@ -3901,33 +4315,33 @@ float4 fragMain(float2 uv) : SV_Target {
     }
 
     // The handle guard sits before the layout-kind match and is deliberately not
-    // gated on the binding, so it also intercepts vertex inputs — where there is
+    // gated on the binding, so it also intercepts varying inputs — where there is
     // no uniform binding and the Vector arm would have accepted the uint2.
     #[cfg(not(windows))]
     #[test]
-    fn handle_vertex_inputs_are_rejected() {
+    fn handle_varying_inputs_are_rejected() {
         let source = r#"#language slang 2026
 
-module handle_vertex_input;
+module handle_varying_input;
 
-struct Vertex {
-    float3 position;
+struct Varying {
+    float3 color;
     Sampler2D.Handle tex;
 }
 
 [shader("vertex")]
-float4 vertMain(Vertex vertex) : SV_Position {
-    return float4(vertex.position, 1.0);
+float4 vertMain(uint vertexId : SV_VertexID) : SV_Position {
+    return float4(1.0);
 }
 
 [shader("fragment")]
-float4 fragMain() : SV_Target {
-    return float4(1.0);
+float4 fragMain(Varying varying) : SV_Target {
+    return float4(varying.color, 1.0);
 }
 "#;
-        let message = reflect_rejected_shader("handle_vertex_input", source);
+        let message = reflect_rejected_shader("handle_varying_input", source);
         assert!(
-            message.contains("handle field 'tex'") && message.contains("not vertex inputs"),
+            message.contains("handle field 'tex'") && message.contains("not varying inputs"),
             "unexpected error message: {message}"
         );
     }
@@ -4199,13 +4613,9 @@ float4 fragMain(uniform Tint t) : SV_Target {
         );
     }
 
-    // The pre-existing bug, older than push constants and reachable without them:
-    // collect_graphics_shader_data treats *any* struct parameter on the vertex
-    // entry point as the vertex input type. Every field here has a vk::Format, so
-    // the `todo!()` in that format match does not fire and this would silently
-    // generate an `impl VertexDescription` for a push constant block. The guard
-    // returning an Err — rather than the test panicking — is what proves the
-    // rejection came from the binding category and not from the format match.
+    // A `uniform` struct on the vertex entry point must be rejected by its
+    // binding category, which names the implicit push constant range, rather
+    // than by the vertex struct input rule.
     #[cfg(not(windows))]
     #[test]
     fn a_vertex_entry_point_uniform_is_rejected() {
@@ -4311,9 +4721,8 @@ void computeMain(uint3 tid : SV_DispatchThreadID, uniform Texture2D<float4> tex)
 
     // A struct wrapping the descriptor is the same hole with a different shape:
     // its only category is the descriptor's, so nothing about the parameter says
-    // "uniform". On the vertex entry point it is also the vertex-input confusion
-    // again — collect_graphics_shader_data would take a struct parameter here as
-    // the vertex input type.
+    // "uniform". The descriptor category, not the vertex struct input rule, must
+    // be what rejects it.
     #[cfg(not(windows))]
     #[test]
     fn a_vertex_entry_point_descriptor_struct_is_rejected() {
