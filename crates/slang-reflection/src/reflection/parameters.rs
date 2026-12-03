@@ -123,6 +123,8 @@ pub fn reflect_entry_points(
             _ => anyhow::bail!("failed to load vertex and fragment entry points"),
         };
 
+    require_one_parameter_block(&global_parameters)?;
+
     let entry_points = VertFragEntryPoints {
         vertex_entry_point,
         fragment_entry_point,
@@ -154,8 +156,32 @@ fn vertex_struct_input_message(
     )
 }
 
-/// Reflects the shader's global parameters: any number of `ParameterBlock<T>`
-/// globals, plus at most one `[[vk::push_constant]] ConstantBuffer<T>` block.
+/// Every entry-point shader stages exactly one `ParameterBlock<T>` uniform.
+/// Zero blocks leave the pipeline with no descriptor set to allocate, and the
+/// render graph binds one uniform slot per pipeline, so a second block would
+/// never be written.
+///
+/// Runs after the per-global and entry-point parameter checks, so a shader
+/// with one specific defect reports that defect rather than its block count.
+fn require_one_parameter_block(global_parameters: &[GlobalParameter]) -> anyhow::Result<()> {
+    let parameter_block_count = global_parameters
+        .iter()
+        .filter(|parameter| matches!(parameter, GlobalParameter::ParameterBlock(_)))
+        .count();
+
+    anyhow::ensure!(
+        parameter_block_count == 1,
+        "the shader declares {parameter_block_count} ParameterBlock globals; an entry-point \
+        shader must declare exactly one non-empty ParameterBlock<T>, which holds its uniform \
+        data, buffer addresses, and texture handles"
+    );
+
+    Ok(())
+}
+
+/// Reflects the shader's global parameters: `ParameterBlock<T>` globals with at
+/// least one field, plus at most one `[[vk::push_constant]] ConstantBuffer<T>`
+/// block. [`require_one_parameter_block`] checks the block count afterwards.
 fn reflect_global_parameters(
     program_layout: &slang::reflection::Shader,
 ) -> anyhow::Result<Vec<GlobalParameter>> {
@@ -222,6 +248,14 @@ fn reflect_global_parameters(
                 element_type,
             })
         } else {
+            // an empty block reflects as a zero-size uniform buffer descriptor
+            anyhow::ensure!(
+                !element_type.fields.is_empty(),
+                "ParameterBlock '{parameter_name}' ({}) has no fields; an entry-point shader \
+                must declare exactly one non-empty ParameterBlock<T>",
+                element_type.type_name,
+            );
+
             GlobalParameter::ParameterBlock(ParameterBlockGlobalParameter {
                 parameter_name,
                 element_type,
@@ -918,6 +952,8 @@ pub fn reflect_compute_entry_point(
         compute_entry_point.ok_or_else(|| anyhow::anyhow!("failed to find compute entry point"))?;
     let workgroup_size =
         workgroup_size.ok_or_else(|| anyhow::anyhow!("failed to find workgroup size"))?;
+
+    require_one_parameter_block(&global_parameters)?;
 
     Ok(ComputeParameters {
         global_parameters,

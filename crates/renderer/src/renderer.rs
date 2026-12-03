@@ -7,6 +7,7 @@ use std::ffi::{CStr, CString, c_char};
 use std::fs::File;
 use std::io::BufReader;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use anyhow::Context as _;
 use ash::vk;
@@ -17,7 +18,7 @@ use vk_mem::Alloc as _;
 
 use crate::env_config::EnvConfig;
 use crate::shaders;
-use crate::shaders::atlas::{ComputeShaderAtlasEntry, PrecompiledShader, ShaderAtlasEntry};
+use crate::shaders::runtime::{ComputeShaderInner, GraphicsShaderInner, PrecompiledShader};
 
 use crate::shader_watcher;
 use crate::shaders::SpvBytes as _;
@@ -1134,7 +1135,10 @@ impl Renderer {
         len: u32,
     ) -> anyhow::Result<CpuUpdatedBufferHandle<T>> {
         let buffers_per_frame = self.create_storage_buffers_per_frame::<T>(len)?;
-        Ok(self.storage_buffers.add(buffers_per_frame, len))
+
+        Ok(self
+            .storage_buffers
+            .add(buffers_per_frame, len, element_stride_of::<T>()))
     }
 
     pub fn create_immutable_buffer<T: GPUWrite>(
@@ -1142,7 +1146,10 @@ impl Renderer {
         len: u32,
     ) -> anyhow::Result<ImmutableBufferHandle<T>> {
         let buffers_per_frame = self.create_storage_buffers_per_frame::<T>(len)?;
-        Ok(self.storage_buffers.add_immutable(buffers_per_frame, len))
+
+        Ok(self
+            .storage_buffers
+            .add_immutable(buffers_per_frame, len, element_stride_of::<T>()))
     }
 
     /// Create and initialize an indirect argument buffer.
@@ -1162,7 +1169,10 @@ impl Renderer {
         len: u32,
     ) -> anyhow::Result<GpuUpdatedBufferHandle<T>> {
         let buffers_per_frame = self.create_storage_buffers_per_frame::<T>(len)?;
-        Ok(self.storage_buffers.add_gpu_updated(buffers_per_frame, len))
+
+        Ok(self
+            .storage_buffers
+            .add_gpu_updated(buffers_per_frame, len, element_stride_of::<T>()))
     }
 
     pub fn create_singleton_buffer<T: GPUWrite>(
@@ -1184,19 +1194,128 @@ impl Renderer {
             );
         }
 
-        Ok(self.singleton_buffers.add(raw_storage_buffer, len))
+        Ok(self
+            .singleton_buffers
+            .add(raw_storage_buffer, len, element_stride_of::<T>()))
+    }
+
+    /// A singleton buffer uploaded from already-packed elements of
+    /// `element_stride` bytes each, such as a plain-data host's vertices.
+    /// `bytes` must hold a whole, nonzero number of elements.
+    pub fn create_singleton_buffer_bytes(
+        &mut self,
+        bytes: &[u8],
+        element_stride: u32,
+    ) -> anyhow::Result<SingletonBufferHandle<BufferBytes>> {
+        let len = element_count_of_bytes(bytes, element_stride)?;
+        let raw_storage_buffer = self.create_raw_storage_buffer_sized(bytes.len() as u64)?;
+        unsafe {
+            std::ptr::copy_nonoverlapping(
+                bytes.as_ptr(),
+                raw_storage_buffer.mapped_mem.cast(),
+                bytes.len(),
+            );
+        }
+
+        Ok(self
+            .singleton_buffers
+            .add(raw_storage_buffer, len, element_stride))
+    }
+
+    /// An immutable buffer whose every flight slot starts as `bytes`: a whole,
+    /// nonzero number of `element_stride`-byte elements.
+    pub fn create_immutable_buffer_bytes(
+        &mut self,
+        bytes: &[u8],
+        element_stride: u32,
+    ) -> anyhow::Result<ImmutableBufferHandle<BufferBytes>> {
+        let len = element_count_of_bytes(bytes, element_stride)?;
+        let buffers_per_frame = self.create_storage_buffers_per_frame_sized(bytes.len() as u64)?;
+        let handle = self
+            .storage_buffers
+            .add_immutable(buffers_per_frame, len, element_stride);
+        self.storage_buffers
+            .copy_bytes_all_frames(handle.index(), bytes)?;
+
+        Ok(handle)
+    }
+
+    /// A CPU-updated buffer of `len` elements of `element_stride` bytes, for
+    /// graph uploads of already-packed bytes. Initialize it with
+    /// [`Renderer::write_cpu_updated_bytes_all_frames`].
+    pub fn create_cpu_updated_buffer_bytes(
+        &mut self,
+        len: u32,
+        element_stride: u32,
+    ) -> anyhow::Result<CpuUpdatedBufferHandle<BufferBytes>> {
+        let byte_size = byte_size_of_elements(len, element_stride)?;
+        let buffers_per_frame = self.create_storage_buffers_per_frame_sized(byte_size)?;
+
+        Ok(self
+            .storage_buffers
+            .add(buffers_per_frame, len, element_stride))
+    }
+
+    /// A GPU-updated buffer of `len` elements of `element_stride` bytes.
+    /// Initialize it with [`Renderer::write_gpu_updated_bytes_all_frames`].
+    pub fn create_gpu_updated_buffer_bytes(
+        &mut self,
+        len: u32,
+        element_stride: u32,
+    ) -> anyhow::Result<GpuUpdatedBufferHandle<BufferBytes>> {
+        let byte_size = byte_size_of_elements(len, element_stride)?;
+        let buffers_per_frame = self.create_storage_buffers_per_frame_sized(byte_size)?;
+
+        Ok(self
+            .storage_buffers
+            .add_gpu_updated(buffers_per_frame, len, element_stride))
+    }
+
+    /// Setup-time initialization of the leading elements of every flight
+    /// slot. `bytes` must be whole elements that fit the buffer.
+    pub fn write_cpu_updated_bytes_all_frames(
+        &mut self,
+        buf: &mut CpuUpdatedBufferHandle<BufferBytes>,
+        bytes: &[u8],
+    ) -> anyhow::Result<()> {
+        check_initial_bytes(bytes, buf.len(), buf.element_stride())?;
+
+        self.storage_buffers
+            .copy_bytes_all_frames(buf.index(), bytes)
+    }
+
+    /// Setup-time initialization of the leading elements of every flight
+    /// slot; the only CPU write path a GPU-updated buffer has, safe because
+    /// nothing is in flight yet. `bytes` must be whole elements that fit.
+    pub fn write_gpu_updated_bytes_all_frames(
+        &mut self,
+        buf: &mut GpuUpdatedBufferHandle<BufferBytes>,
+        bytes: &[u8],
+    ) -> anyhow::Result<()> {
+        check_initial_bytes(bytes, buf.len(), buf.element_stride())?;
+
+        self.storage_buffers
+            .copy_bytes_all_frames(buf.index(), bytes)
     }
 
     fn create_storage_buffers_per_frame<T: GPUWrite>(
         &mut self,
         len: u32,
     ) -> anyhow::Result<[RawStorageBuffer; MAX_FRAMES_IN_FLIGHT]> {
+        self.create_storage_buffers_per_frame_sized(len as u64 * size_of::<T>() as u64)
+    }
+
+    fn create_storage_buffers_per_frame_sized(
+        &mut self,
+        buffer_size: u64,
+    ) -> anyhow::Result<[RawStorageBuffer; MAX_FRAMES_IN_FLIGHT]> {
         let mut buffers_per_frame: [Option<RawStorageBuffer>; MAX_FRAMES_IN_FLIGHT] =
             [const { None }; MAX_FRAMES_IN_FLIGHT];
         #[expect(clippy::needless_range_loop)]
         for i in 0..MAX_FRAMES_IN_FLIGHT {
-            buffers_per_frame[i] = Some(self.create_raw_storage_buffer::<T>(len)?);
+            buffers_per_frame[i] = Some(self.create_raw_storage_buffer_sized(buffer_size)?);
         }
+
         Ok(buffers_per_frame.map(Option::unwrap))
     }
 
@@ -1204,8 +1323,13 @@ impl Renderer {
         &mut self,
         len: u32,
     ) -> anyhow::Result<RawStorageBuffer> {
-        let buffer_size = (len as usize * std::mem::size_of::<T>()) as u64;
+        self.create_raw_storage_buffer_sized(len as u64 * size_of::<T>() as u64)
+    }
 
+    fn create_raw_storage_buffer_sized(
+        &mut self,
+        buffer_size: u64,
+    ) -> anyhow::Result<RawStorageBuffer> {
         let (buffer, allocation) = create_memory_buffer(
             &self.allocator,
             buffer_size,
@@ -1248,7 +1372,7 @@ impl Renderer {
         self.singleton_buffers.element_addr(singleton_buffer, index)
     }
 
-    pub fn write_cpu_updated_all_frames<T>(
+    pub fn write_cpu_updated_all_frames<T: GPUWrite>(
         &mut self,
         buf: &mut CpuUpdatedBufferHandle<T>,
         data: &[T],
@@ -1263,7 +1387,7 @@ impl Renderer {
         }
     }
 
-    pub fn write_immutable_all_frames<T>(
+    pub fn write_immutable_all_frames<T: GPUWrite>(
         &mut self,
         buf: &mut ImmutableBufferHandle<T>,
         data: &[T],
@@ -1283,7 +1407,7 @@ impl Renderer {
 
     /// setup-time initialization for a GPU-updated buffer; the only CPU write
     /// path it has, safe because nothing is in flight yet
-    pub fn write_gpu_updated_all_frames<T>(
+    pub fn write_gpu_updated_all_frames<T: GPUWrite>(
         &mut self,
         buf: &mut GpuUpdatedBufferHandle<T>,
         data: &[T],
@@ -1341,7 +1465,7 @@ impl Renderer {
         has_stencil_component(self.depth_format).then_some(StencilSupport(()))
     }
 
-    pub fn create_pipeline<K: GraphicsDrawCall, P>(
+    pub fn create_pipeline<K: GraphicsDrawCall, P: PushSlot>(
         &mut self,
         config: PipelineConfig<K, P>,
     ) -> anyhow::Result<PipelineHandle<K, P>> {
@@ -1393,7 +1517,30 @@ impl Renderer {
         &mut self,
         picking_config: PipelineConfig<Graphics, NoPush>,
     ) -> anyhow::Result<PickingPipelineHandle> {
-        picking_config.validate_shader_interface()?;
+        let picking_shader = picking_config.shader.inner();
+        let layout_bindings = picking_shader.layout_bindings();
+        let uniform_buffers_in_layout_frame_order: Vec<&[RawUniformBuffer; MAX_FRAMES_IN_FLIGHT]> =
+            picking_config
+                .uniform_buffer_handles
+                .iter()
+                .map(|raw_handle| self.uniform_buffers.get_raw(raw_handle))
+                .collect();
+
+        // Picking pipelines bind no descriptor textures or storage images;
+        // picking shaders sample through bindless handles instead. Validated
+        // before initializing PickingResources or allocating pipeline objects.
+        reject_picking_descriptor_images(
+            picking_shader.source_file_name(),
+            picking_config.texture_handles.len(),
+            picking_config.storage_texture_handles.len(),
+        )?;
+        validate_pipeline_resources(
+            picking_shader.source_file_name(),
+            &layout_bindings,
+            &uniform_frame_byte_sizes(&uniform_buffers_in_layout_frame_order),
+            0,
+            0,
+        )?;
 
         // Lazily initialize picking resources on first use
         if self.picking.is_none() {
@@ -1407,7 +1554,7 @@ impl Renderer {
         let picking_pipeline_layout = ShaderPipelineLayout::create_from_atlas(
             &self.device,
             self.descriptor_heap.layout(),
-            &*picking_config.shader,
+            picking_shader,
             self.hot_reload_source_dir.as_deref(),
         )?;
 
@@ -1429,15 +1576,7 @@ impl Renderer {
             &picking_raster_state,
         )?;
 
-        let layout_bindings = picking_config.shader.layout_bindings();
         let descriptor_pool = create_descriptor_pool(&self.device, &picking_pipeline_layout)?;
-
-        let uniform_buffers_in_layout_frame_order: Vec<&[RawUniformBuffer; MAX_FRAMES_IN_FLIGHT]> =
-            picking_config
-                .uniform_buffer_handles
-                .iter()
-                .map(|raw_handle| self.uniform_buffers.get_raw(raw_handle))
-                .collect();
 
         let set_layouts: Vec<_> = picking_pipeline_layout
             .descriptor_set_layouts
@@ -1459,7 +1598,7 @@ impl Renderer {
             pipeline: picking_pipeline,
             descriptor_pool,
             descriptor_sets,
-            shader: picking_config.shader,
+            shader: Arc::clone(picking_shader),
             raster_state: picking_raster_state,
         };
 
@@ -1484,38 +1623,18 @@ impl Renderer {
         }
     }
 
-    pub fn create_compute_pipeline<P>(
+    pub fn create_compute_pipeline<P: PushSlot>(
         &mut self,
         config: ComputePipelineConfig<P>,
     ) -> anyhow::Result<PipelineHandle<Compute, P>> {
-        let pipeline_layout = ComputeShaderPipelineLayout::create_from_atlas(
-            &self.device,
-            self.descriptor_heap.layout(),
-            &*config.shader,
-            self.hot_reload_source_dir.as_deref(),
-        )?;
+        let shader = Arc::clone(config.shader.inner());
+        let layout_bindings = shader.layout_bindings();
 
-        let pipeline = create_compute_vk_pipeline(&self.device, &pipeline_layout)?;
-
-        self.set_debug_name(
-            pipeline,
-            debug::clean_shader_name(config.shader.source_file_name()),
-        );
-
-        let layout_bindings = config.shader.layout_bindings();
-        let descriptor_pool = create_descriptor_pool_from_layouts(
-            &self.device,
-            &pipeline_layout.descriptor_set_layouts,
-        )?;
-
-        let textures = {
-            let mut textures = vec![];
-            for texture_handle in config.texture_handles {
-                let texture = self.textures.get(texture_handle);
-                textures.push(texture);
-            }
-            textures
-        };
+        let textures: Vec<&Texture> = config
+            .texture_handles
+            .iter()
+            .map(|handle| self.textures.get(handle))
+            .collect();
 
         let uniform_buffers_in_layout_frame_order: Vec<&[RawUniformBuffer; MAX_FRAMES_IN_FLIGHT]> =
             config
@@ -1529,6 +1648,34 @@ impl Renderer {
             .iter()
             .map(|handle| self.storage_textures.get(handle))
             .collect();
+
+        // Validated before allocating the pipeline layout or vk::Pipeline.
+        validate_pipeline_resources(
+            shader.source_file_name(),
+            &layout_bindings,
+            &uniform_frame_byte_sizes(&uniform_buffers_in_layout_frame_order),
+            textures.len(),
+            storage_images.len(),
+        )?;
+
+        let pipeline_layout = ComputeShaderPipelineLayout::create_from_atlas(
+            &self.device,
+            self.descriptor_heap.layout(),
+            &shader,
+            self.hot_reload_source_dir.as_deref(),
+        )?;
+
+        let pipeline = create_compute_vk_pipeline(&self.device, &pipeline_layout)?;
+
+        self.set_debug_name(
+            pipeline,
+            debug::clean_shader_name(shader.source_file_name()),
+        );
+
+        let descriptor_pool = create_descriptor_pool_from_layouts(
+            &self.device,
+            &pipeline_layout.descriptor_set_layouts,
+        )?;
 
         let set_layouts: Vec<_> = pipeline_layout
             .descriptor_set_layouts
@@ -1550,7 +1697,7 @@ impl Renderer {
             pipeline,
             descriptor_pool,
             descriptor_sets,
-            shader: config.shader,
+            shader,
         };
 
         let handle = self.compute_pipelines.add(compute_renderer_pipeline);
@@ -1574,18 +1721,45 @@ impl Renderer {
         }
     }
 
-    fn init_pipeline<K: GraphicsDrawCall, P>(
+    fn init_pipeline<K: GraphicsDrawCall, P: PushSlot>(
         &mut self,
         config: PipelineConfig<K, P>,
     ) -> anyhow::Result<RendererPipeline> {
-        // checked up front so the bail happens before create_graphics_pipeline
-        // below allocates a vk::Pipeline we would then have to leak
-        config.validate_shader_interface()?;
+        let shader = Arc::clone(config.shader.inner());
+        let layout_bindings = shader.layout_bindings();
+
+        let textures: Vec<&Texture> = config
+            .texture_handles
+            .iter()
+            .map(|handle| self.textures.get(handle))
+            .collect();
+
+        let uniform_buffers_in_layout_frame_order: Vec<&[RawUniformBuffer; MAX_FRAMES_IN_FLIGHT]> =
+            config
+                .uniform_buffer_handles
+                .iter()
+                .map(|raw_handle| self.uniform_buffers.get_raw(raw_handle))
+                .collect();
+
+        let storage_images: Vec<&storage_texture::StorageTexture> = config
+            .storage_texture_handles
+            .iter()
+            .map(|handle| self.storage_textures.get(handle))
+            .collect();
+
+        // Validated before allocating the pipeline layout or vk::Pipeline.
+        validate_pipeline_resources(
+            shader.source_file_name(),
+            &layout_bindings,
+            &uniform_frame_byte_sizes(&uniform_buffers_in_layout_frame_order),
+            textures.len(),
+            storage_images.len(),
+        )?;
 
         let pipeline_layout = ShaderPipelineLayout::create_from_atlas(
             &self.device,
             self.descriptor_heap.layout(),
-            &*config.shader,
+            &shader,
             self.hot_reload_source_dir.as_deref(),
         )?;
 
@@ -1600,34 +1774,10 @@ impl Renderer {
 
         self.set_debug_name(
             pipeline,
-            debug::clean_shader_name(config.shader.source_file_name()),
+            debug::clean_shader_name(shader.source_file_name()),
         );
 
-        let layout_bindings = config.shader.layout_bindings();
-
         let descriptor_pool = create_descriptor_pool(&self.device, &pipeline_layout)?;
-
-        let textures = {
-            let mut textures = vec![];
-            for texture_handle in config.texture_handles {
-                let texture = self.textures.get(texture_handle);
-                textures.push(texture);
-            }
-            textures
-        };
-
-        let uniform_buffers_in_layout_frame_order: Vec<&[RawUniformBuffer; MAX_FRAMES_IN_FLIGHT]> =
-            config
-                .uniform_buffer_handles
-                .iter()
-                .map(|raw_handle| self.uniform_buffers.get_raw(raw_handle))
-                .collect();
-
-        let storage_images: Vec<&storage_texture::StorageTexture> = config
-            .storage_texture_handles
-            .iter()
-            .map(|handle| self.storage_textures.get(handle))
-            .collect();
 
         let set_layouts: Vec<_> = pipeline_layout
             .descriptor_set_layouts
@@ -1650,7 +1800,7 @@ impl Renderer {
             descriptor_pool,
             descriptor_sets,
             raster_state: config.raster_state,
-            shader: config.shader,
+            shader,
         })
     }
 
@@ -3022,7 +3172,7 @@ impl Renderer {
         let new_layout = match ShaderPipelineLayout::create_from_atlas(
             &self.device,
             self.descriptor_heap.layout(),
-            &*render_pipeline.shader,
+            &render_pipeline.shader,
             self.hot_reload_source_dir.as_deref(),
         ) {
             Ok(layout) => layout,
@@ -3079,7 +3229,7 @@ impl Renderer {
         let new_layout = match ComputeShaderPipelineLayout::create_from_atlas(
             &self.device,
             self.descriptor_heap.layout(),
-            &*compute_pipeline.shader,
+            &compute_pipeline.shader,
             self.hot_reload_source_dir.as_deref(),
         ) {
             Ok(layout) => layout,
@@ -4666,6 +4816,103 @@ pub struct StorageImageDescription {
     pub descriptor_count: u32,
 }
 
+/// Checks the resources a pipeline config supplies against the shader's
+/// descriptor set layouts, before any Vulkan object for the pipeline exists.
+/// `create_descriptor_sets` indexes the supplied slices by layout position
+/// and writes each uniform descriptor with the reflected size as its range,
+/// so a short slice or an undersized buffer must be rejected here.
+///
+/// `uniform_frame_byte_sizes` holds, in layout order, each supplied uniform
+/// buffer's logical size in every flight frame. Every frame is checked,
+/// because each one backs its own descriptor set.
+fn validate_pipeline_resources(
+    shader_name: &str,
+    layout_bindings: &[Vec<LayoutDescription>],
+    uniform_frame_byte_sizes: &[[u64; MAX_FRAMES_IN_FLIGHT]],
+    texture_count: usize,
+    storage_image_count: usize,
+) -> anyhow::Result<()> {
+    let descriptions = || layout_bindings.iter().flatten();
+    let uniform_descriptions: Vec<&UniformBufferDescription> = descriptions()
+        .filter_map(|description| match description {
+            LayoutDescription::Uniform(uniform) => Some(uniform),
+            _ => None,
+        })
+        .collect();
+    let reflected_texture_count = descriptions()
+        .filter(|description| matches!(description, LayoutDescription::Texture(_)))
+        .count();
+    let reflected_storage_image_count = descriptions()
+        .filter(|description| matches!(description, LayoutDescription::StorageImage(_)))
+        .count();
+
+    anyhow::ensure!(
+        uniform_frame_byte_sizes.len() == uniform_descriptions.len(),
+        "pipeline for {shader_name}: the shader declares {} uniform buffer descriptor(s), \
+         but the config supplies {} uniform buffer(s)",
+        uniform_descriptions.len(),
+        uniform_frame_byte_sizes.len(),
+    );
+    anyhow::ensure!(
+        texture_count == reflected_texture_count,
+        "pipeline for {shader_name}: the shader declares {reflected_texture_count} texture \
+         descriptor(s), but the config supplies {texture_count} texture(s)",
+    );
+    anyhow::ensure!(
+        storage_image_count == reflected_storage_image_count,
+        "pipeline for {shader_name}: the shader declares {reflected_storage_image_count} \
+         storage image descriptor(s), but the config supplies {storage_image_count} storage \
+         image(s)",
+    );
+
+    for (index, (description, frame_byte_sizes)) in uniform_descriptions
+        .iter()
+        .zip(uniform_frame_byte_sizes)
+        .enumerate()
+    {
+        for (frame, &byte_size) in frame_byte_sizes.iter().enumerate() {
+            anyhow::ensure!(
+                byte_size >= description.size,
+                "pipeline for {shader_name}: uniform buffer {index} (binding {}) holds \
+                 {byte_size} byte(s) in flight frame {frame}, but the shader reads {} byte(s)",
+                description.binding,
+                description.size,
+            );
+        }
+    }
+
+    Ok(())
+}
+
+/// A picking pipeline binds only its uniform buffers, so a config that
+/// supplies descriptor textures or storage images is rejected rather than
+/// having them silently dropped.
+fn reject_picking_descriptor_images(
+    shader_name: &str,
+    texture_count: usize,
+    storage_image_count: usize,
+) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        texture_count == 0 && storage_image_count == 0,
+        "picking pipeline for {shader_name}: the config supplies {texture_count} texture(s) \
+         and {storage_image_count} storage image(s), but picking pipelines bind no descriptor \
+         textures or storage images; sample through a bindless Sampler2D.Handle field instead",
+    );
+
+    Ok(())
+}
+
+/// Each uniform buffer's logical size in every flight frame, for
+/// [`validate_pipeline_resources`].
+fn uniform_frame_byte_sizes(
+    uniform_buffers_in_layout_frame_order: &[&[RawUniformBuffer; MAX_FRAMES_IN_FLIGHT]],
+) -> Vec<[u64; MAX_FRAMES_IN_FLIGHT]> {
+    uniform_buffers_in_layout_frame_order
+        .iter()
+        .map(|frames| frames.each_ref().map(|buffer| buffer.byte_size))
+        .collect()
+}
+
 fn create_descriptor_sets(
     device: &ash::Device,
     descriptor_pool: vk::DescriptorPool,
@@ -5386,7 +5633,7 @@ impl ShaderPipelineLayout {
     fn create_from_atlas(
         device: &ash::Device,
         bindless_heap_layout: vk::DescriptorSetLayout,
-        shader: &dyn ShaderAtlasEntry,
+        shader: &GraphicsShaderInner,
         hot_reload_source_dir: Option<&Path>,
     ) -> Result<Self, anyhow::Error> {
         let Some(shaders_source_dir) = hot_reload_source_dir else {
@@ -5436,7 +5683,7 @@ impl ShaderPipelineLayout {
     fn from_precompiled(
         device: &ash::Device,
         bindless_heap_layout: vk::DescriptorSetLayout,
-        shader: &dyn ShaderAtlasEntry,
+        shader: &GraphicsShaderInner,
     ) -> Result<Self, anyhow::Error> {
         let precompiled = shader.precompiled_shaders();
         let reflected_layout = shader.pipeline_layout();
@@ -5475,7 +5722,7 @@ impl ComputeShaderPipelineLayout {
     fn create_from_atlas(
         device: &ash::Device,
         bindless_heap_layout: vk::DescriptorSetLayout,
-        shader: &dyn ComputeShaderAtlasEntry,
+        shader: &ComputeShaderInner,
         hot_reload_source_dir: Option<&Path>,
     ) -> Result<Self, anyhow::Error> {
         let Some(shaders_source_dir) = hot_reload_source_dir else {
@@ -5521,7 +5768,7 @@ impl ComputeShaderPipelineLayout {
     fn from_precompiled(
         device: &ash::Device,
         bindless_heap_layout: vk::DescriptorSetLayout,
-        shader: &dyn ComputeShaderAtlasEntry,
+        shader: &ComputeShaderInner,
     ) -> Result<Self, anyhow::Error> {
         let precompiled = shader.precompiled_compute_shader();
         let reflected_layout = shader.pipeline_layout();
@@ -5772,6 +6019,67 @@ impl ToVk for shaders::json::ReflectedStageFlags {
     }
 }
 
+/// The stride of a typed buffer's elements, which codegen asserts matches
+/// the shader's std430 array stride.
+fn element_stride_of<T>() -> u32 {
+    u32::try_from(size_of::<T>()).expect("a GPU element type is smaller than 4 GiB")
+}
+
+/// The byte size of `len` elements of `element_stride` bytes, rejecting an
+/// empty buffer, which vulkan cannot allocate.
+fn byte_size_of_elements(len: u32, element_stride: u32) -> anyhow::Result<u64> {
+    anyhow::ensure!(
+        element_stride > 0,
+        "a buffer element stride must be nonzero"
+    );
+    anyhow::ensure!(
+        len > 0,
+        "a storage buffer needs at least one element; vulkan cannot allocate an empty buffer"
+    );
+
+    u64::from(len)
+        .checked_mul(u64::from(element_stride))
+        .ok_or_else(|| anyhow::anyhow!("{len} elements of {element_stride} bytes overflow u64"))
+}
+
+/// The element count of `bytes`: a whole, nonzero number of
+/// `element_stride`-byte elements.
+fn element_count_of_bytes(bytes: &[u8], element_stride: u32) -> anyhow::Result<u32> {
+    anyhow::ensure!(
+        element_stride > 0,
+        "a buffer element stride must be nonzero"
+    );
+    anyhow::ensure!(
+        !bytes.is_empty(),
+        "a storage buffer needs at least one element; vulkan cannot allocate an empty buffer"
+    );
+    let whole_elements = bytes.len().is_multiple_of(element_stride as usize);
+    anyhow::ensure!(
+        whole_elements,
+        "{} bytes are not a whole number of {element_stride}-byte elements",
+        bytes.len()
+    );
+
+    Ok(u32::try_from(bytes.len() / element_stride as usize)?)
+}
+
+/// Setup-time initial bytes are whole elements that fit `len` of them.
+fn check_initial_bytes(bytes: &[u8], len: u32, element_stride: u32) -> anyhow::Result<()> {
+    let count = bytes.len() / element_stride as usize;
+    let whole_elements = bytes.len().is_multiple_of(element_stride as usize);
+    anyhow::ensure!(
+        whole_elements,
+        "{} bytes are not a whole number of {element_stride}-byte elements",
+        bytes.len()
+    );
+    anyhow::ensure!(
+        count <= len as usize,
+        "{count} initial elements do not fit a buffer of {len}"
+    );
+
+    Ok(())
+}
+
 /// the interface a game uses to update gpu resources during a renderer draw call
 pub struct Gpu<'f> {
     flight_slot: usize,
@@ -5781,7 +6089,11 @@ pub struct Gpu<'f> {
 }
 
 impl<'f> Gpu<'f> {
-    pub fn write_uniform<T>(&mut self, uniform_buffer: &mut UniformBufferHandle<T>, data: T) {
+    pub fn write_uniform<T: GPUWrite>(
+        &mut self,
+        uniform_buffer: &mut UniformBufferHandle<T>,
+        data: T,
+    ) {
         let mapped_mem = self
             .uniform_buffers
             .get_mapped_mem_for_frame(uniform_buffer, self.flight_slot);
@@ -5789,7 +6101,7 @@ impl<'f> Gpu<'f> {
         *mapped_mem = data;
     }
 
-    pub fn write_cpu_updated<T>(
+    pub fn write_cpu_updated<T: GPUWrite>(
         &mut self,
         storage_buffer: &mut CpuUpdatedBufferHandle<T>,
         data: &[T],
@@ -5806,7 +6118,7 @@ impl<'f> Gpu<'f> {
         }
     }
 
-    pub fn write_immutable<T>(
+    pub fn write_immutable<T: GPUWrite>(
         &mut self,
         immutable_buffer: &mut ImmutableBufferHandle<T>,
         data: &[T],
@@ -6431,9 +6743,52 @@ mod tests {
 
     use super::{
         BlendMode, CullMode, DepthCompare, GPUWrite, PushConstantBlock, PushConstantBytes,
-        RasterState, StencilSupport, range_in_bounds, vk_blend_state, vk_color_write_mask,
-        vk_cull_mode, vk_depth_compare, vk_stencil_state,
+        RasterState, StencilSupport, byte_size_of_elements, check_initial_bytes,
+        element_count_of_bytes, range_in_bounds, vk_blend_state, vk_color_write_mask, vk_cull_mode,
+        vk_depth_compare, vk_stencil_state,
     };
+    use super::{
+        LayoutDescription, MAX_FRAMES_IN_FLIGHT, StorageImageDescription, TextureDescription,
+        UniformBufferDescription, assert_shader_interface_unchanged,
+        reject_picking_descriptor_images, validate_pipeline_resources,
+    };
+
+    /// byte buffers are validated before any allocation
+    #[test]
+    fn byte_buffer_sizes_are_whole_nonzero_elements() {
+        assert_eq!(element_count_of_bytes(&[0; 48], 24).unwrap(), 2);
+        for (bytes, stride, expected) in [
+            (&[0u8; 48][..], 0, "stride must be nonzero"),
+            (&[], 24, "at least one element"),
+            (&[0; 50], 24, "not a whole number of 24-byte elements"),
+        ] {
+            let error = element_count_of_bytes(bytes, stride).unwrap_err();
+            assert!(error.to_string().contains(expected), "{error}");
+        }
+
+        assert_eq!(byte_size_of_elements(3, 24).unwrap(), 72);
+        assert_eq!(
+            byte_size_of_elements(u32::MAX, u32::MAX).unwrap(),
+            u64::from(u32::MAX) * u64::from(u32::MAX)
+        );
+        for (len, stride, expected) in [(0, 24, "at least one element"), (3, 0, "nonzero")] {
+            let error = byte_size_of_elements(len, stride).unwrap_err();
+            assert!(error.to_string().contains(expected), "{error}");
+        }
+    }
+
+    #[test]
+    fn initial_bytes_are_whole_elements_that_fit() {
+        check_initial_bytes(&[], 4, 8).unwrap();
+        check_initial_bytes(&[0; 32], 4, 8).unwrap();
+        for (bytes, expected) in [
+            (&[0u8; 12][..], "not a whole number of 8-byte elements"),
+            (&[0; 40], "5 initial elements do not fit a buffer of 4"),
+        ] {
+            let error = check_initial_bytes(bytes, 4, 8).unwrap_err();
+            assert!(error.to_string().contains(expected), "{error}");
+        }
+    }
 
     #[test]
     fn cull_mode_mapping() {
@@ -6608,5 +6963,197 @@ mod tests {
                 .iter()
                 .all(|b| *b == 0)
         );
+    }
+
+    // `validate_pipeline_resources` runs before any pipeline allocation, so
+    // these layouts exercise it with no GPU.
+
+    fn uniform(size: u64, binding: u32) -> LayoutDescription {
+        LayoutDescription::Uniform(UniformBufferDescription {
+            size,
+            binding,
+            descriptor_count: 1,
+        })
+    }
+
+    fn texture(binding: u32) -> LayoutDescription {
+        LayoutDescription::Texture(TextureDescription {
+            binding,
+            descriptor_count: 1,
+            sampled_image_only: false,
+        })
+    }
+
+    fn storage_image(binding: u32) -> LayoutDescription {
+        LayoutDescription::StorageImage(StorageImageDescription {
+            layout: vk::ImageLayout::GENERAL,
+            binding,
+            descriptor_count: 1,
+        })
+    }
+
+    /// one 64-byte uniform in set 0; a texture and a storage image in set 1
+    fn mixed_layout() -> Vec<Vec<LayoutDescription>> {
+        vec![vec![uniform(64, 0)], vec![texture(0), storage_image(1)]]
+    }
+
+    fn resource_error(
+        layout: &[Vec<LayoutDescription>],
+        uniform_frame_byte_sizes: &[[u64; MAX_FRAMES_IN_FLIGHT]],
+        texture_count: usize,
+        storage_image_count: usize,
+    ) -> String {
+        match validate_pipeline_resources(
+            "test.shader.slang",
+            layout,
+            uniform_frame_byte_sizes,
+            texture_count,
+            storage_image_count,
+        ) {
+            Ok(()) => panic!("the resources were accepted"),
+            Err(err) => err.to_string(),
+        }
+    }
+
+    #[test]
+    fn matching_pipeline_resources_are_accepted() {
+        validate_pipeline_resources(
+            "test.shader.slang",
+            &mixed_layout(),
+            &[[64; MAX_FRAMES_IN_FLIGHT]],
+            1,
+            1,
+        )
+        .unwrap();
+
+        // a larger buffer is fine: the descriptor range is the reflected size
+        validate_pipeline_resources(
+            "test.shader.slang",
+            &mixed_layout(),
+            &[[128; MAX_FRAMES_IN_FLIGHT]],
+            1,
+            1,
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn a_uniform_buffer_count_mismatch_is_rejected() {
+        let err = resource_error(&mixed_layout(), &[], 1, 1);
+        assert!(
+            err.contains("declares 1 uniform buffer descriptor(s)")
+                && err.contains("supplies 0 uniform buffer(s)"),
+            "{err}"
+        );
+
+        let two = [[64; MAX_FRAMES_IN_FLIGHT]; 2];
+        let err = resource_error(&mixed_layout(), &two, 1, 1);
+        assert!(err.contains("supplies 2 uniform buffer(s)"), "{err}");
+    }
+
+    #[test]
+    fn a_texture_count_mismatch_is_rejected() {
+        let err = resource_error(&mixed_layout(), &[[64; MAX_FRAMES_IN_FLIGHT]], 0, 1);
+        assert!(
+            err.contains("declares 1 texture descriptor(s)")
+                && err.contains("supplies 0 texture(s)"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn a_storage_image_count_mismatch_is_rejected() {
+        let err = resource_error(&mixed_layout(), &[[64; MAX_FRAMES_IN_FLIGHT]], 1, 2);
+        assert!(
+            err.contains("declares 1 storage image descriptor(s)")
+                && err.contains("supplies 2 storage image(s)"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn an_undersized_uniform_buffer_is_rejected() {
+        let err = resource_error(&mixed_layout(), &[[32; MAX_FRAMES_IN_FLIGHT]], 1, 1);
+        assert!(
+            err.contains("uniform buffer 0 (binding 0) holds 32 byte(s) in flight frame 0")
+                && err.contains("the shader reads 64 byte(s)"),
+            "{err}"
+        );
+    }
+
+    /// Every flight frame backs its own descriptor set, so a buffer that is
+    /// large enough in frame 0 but not in a later frame is still rejected.
+    #[test]
+    fn an_undersized_uniform_buffer_in_a_later_flight_frame_is_rejected() {
+        let last_frame = MAX_FRAMES_IN_FLIGHT - 1;
+        let mut frame_byte_sizes = [64; MAX_FRAMES_IN_FLIGHT];
+        frame_byte_sizes[last_frame] = 16;
+
+        let err = resource_error(&mixed_layout(), &[frame_byte_sizes], 1, 1);
+        assert!(
+            err.contains(&format!("holds 16 byte(s) in flight frame {last_frame}")),
+            "{err}"
+        );
+    }
+
+    /// The checked uniform pairs with its own description, in layout order.
+    #[test]
+    fn uniform_buffers_are_checked_in_layout_order() {
+        let layout = vec![vec![uniform(16, 0)], vec![uniform(256, 3)]];
+        let sizes = [[256; MAX_FRAMES_IN_FLIGHT], [16; MAX_FRAMES_IN_FLIGHT]];
+
+        let err = resource_error(&layout, &sizes, 0, 0);
+        assert!(
+            err.contains("uniform buffer 1 (binding 3) holds 16 byte(s)"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn picking_accepts_a_config_without_descriptor_images() {
+        reject_picking_descriptor_images("picking.shader.slang", 0, 0).unwrap();
+    }
+
+    #[test]
+    fn picking_rejects_supplied_descriptor_images() {
+        for (textures, storage_images) in [(1, 0), (0, 1)] {
+            let err =
+                reject_picking_descriptor_images("picking.shader.slang", textures, storage_images)
+                    .unwrap_err()
+                    .to_string();
+            assert!(
+                err.contains("picking pipeline for picking.shader.slang")
+                    && err.contains(&format!(
+                        "supplies {textures} texture(s) and {storage_images} storage image(s)"
+                    ))
+                    && err.contains("bindless Sampler2D.Handle"),
+                "{err}"
+            );
+        }
+    }
+
+    /// Hot reload keeps the Rust structs generated at build time, so a
+    /// reloaded shader whose reflected interface drifted must panic.
+    #[test]
+    fn unchanged_shader_interface_passes_hot_reload() {
+        let reflection: crate::shaders::json::ReflectionJson = serde_json::from_str(include_str!(
+            "../../slang-reflection/src/fixtures/basic_triangle.json"
+        ))
+        .unwrap();
+
+        assert_shader_interface_unchanged(&reflection, &reflection.clone(), "basic_triangle");
+    }
+
+    #[test]
+    #[should_panic(expected = "shader interface changed: 'basic_triangle'")]
+    fn drifted_shader_interface_panics_on_hot_reload() {
+        let embedded: crate::shaders::json::ReflectionJson = serde_json::from_str(include_str!(
+            "../../slang-reflection/src/fixtures/basic_triangle.json"
+        ))
+        .unwrap();
+        let mut fresh = embedded.clone();
+        fresh.pipeline_layout.descriptor_set_layouts[0].binding_ranges[0].size += 16;
+
+        assert_shader_interface_unchanged(&embedded, &fresh, "basic_triangle");
     }
 }

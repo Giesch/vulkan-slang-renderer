@@ -587,16 +587,25 @@ struct GeneratedComputeShaderImpl {
 }
 
 impl GeneratedComputeShaderImpl {
+    /// The `PushSlot` of the generated `RuntimeComputeShader` and its config.
+    fn push_slot(&self) -> String {
+        push_slot_type(self.push_constant_type_name.as_ref().map(TypeId::as_str))
+    }
+
     /// The text of the type returned by `pipeline_config()`.
     /// Always includes an explicit PushBlock/NoPush slot,
     /// eg. `ComputePipelineConfig<'a, NoPush>`
     fn config_return_type(&self) -> String {
-        let push_slot = match &self.push_constant_type_name {
-            Some(block) => format!("PushBlock<{block}>"),
-            None => "NoPush".to_string(),
-        };
+        format!("ComputePipelineConfig<'a, {}>", self.push_slot())
+    }
+}
 
-        format!("ComputePipelineConfig<'a, {push_slot}>")
+/// The renderer `PushSlot` for a shader's push block: `PushBlock<Block>`, or
+/// `NoPush` for a shader without one.
+fn push_slot_type(push_constant_type_name: Option<&str>) -> String {
+    match push_constant_type_name {
+        Some(block) => format!("PushBlock<{block}>"),
+        None => "NoPush".to_string(),
     }
 }
 
@@ -622,30 +631,28 @@ struct GeneratedShaderImpl {
 }
 
 impl GeneratedShaderImpl {
+    /// The draw-call kind of the generated `RuntimeShader` and its config.
+    fn draw_marker(&self) -> &str {
+        match self.draw_kind {
+            GraphicsDrawKind::Graphics => "Graphics",
+            GraphicsDrawKind::GraphicsIndirect => "GraphicsIndirect",
+        }
+    }
+
+    /// The `PushSlot` of the generated `RuntimeShader` and its config.
+    fn push_slot(&self) -> String {
+        push_slot_type(self.push_constant_type_name.as_ref().map(TypeId::as_str))
+    }
+
     /// The text of the type returned by `pipeline_config()`.
     /// Always includes an explicit PushBlock/NoPush slot,
     /// eg. `PipelineConfig<'a, Graphics, NoPush>`
     fn config_return_type(&self) -> String {
-        let push_slot = match &self.push_constant_type_name {
-            Some(block) => format!("PushBlock<{block}>"),
-            None => "NoPush".to_string(),
-        };
-
-        let draw_marker = match self.draw_kind {
-            GraphicsDrawKind::Graphics => "Graphics",
-            GraphicsDrawKind::GraphicsIndirect => "GraphicsIndirect",
-        };
-
-        format!("PipelineConfig<'a, {draw_marker}, {push_slot}>")
-    }
-
-    /// The matching `PipelineConfigBuilder` terminal call. Must stay in sync
-    /// with [`Self::config_return_type`] — both key off `draw_kind`.
-    fn build_method(&self) -> &str {
-        match self.draw_kind {
-            GraphicsDrawKind::Graphics => "build_graphics",
-            GraphicsDrawKind::GraphicsIndirect => "build_graphics_indirect",
-        }
+        format!(
+            "PipelineConfig<'a, {}, {}>",
+            self.draw_marker(),
+            self.push_slot()
+        )
     }
 }
 
@@ -4753,6 +4760,126 @@ float4 fragMain() : SV_Target {
         assert!(
             message.contains("ParameterBlock<T> global"),
             "the message must point at the alternative: {message}"
+        );
+    }
+
+    // With no ParameterBlock the pipeline has no descriptor set layout, so
+    // descriptor pool creation would get maxSets == 0 and poolSizeCount == 0.
+    #[cfg(not(windows))]
+    #[test]
+    fn a_shader_without_a_parameter_block_is_rejected() {
+        let source = r#"#language slang 2026
+
+module no_parameter_block;
+
+[shader("vertex")]
+float4 vertMain(uint id: SV_VertexID) : SV_Position {
+    return float4(1.0);
+}
+
+[shader("fragment")]
+float4 fragMain() : SV_Target {
+    return float4(1.0);
+}
+"#;
+        let message = reflect_rejected_shader("no_parameter_block", source);
+        assert!(
+            message.contains("declares 0 ParameterBlock globals")
+                && message.contains("exactly one non-empty ParameterBlock<T>"),
+            "unexpected error message: {message}"
+        );
+    }
+
+    // The compute twin: reflect_compute_entry_point runs the same count check.
+    #[cfg(not(windows))]
+    #[test]
+    fn a_compute_shader_without_a_parameter_block_is_rejected() {
+        let source = r#"#language slang 2026
+
+module compute_no_parameter_block;
+
+struct DispatchConstants {
+    uint count;
+}
+
+[[vk::push_constant]] ConstantBuffer<DispatchConstants> dispatchConstants;
+
+[numthreads(64, 1, 1)]
+[shader("compute")]
+void computeMain(uint3 dispatchThreadID : SV_DispatchThreadID) {
+    let unused = dispatchConstants.count;
+}
+"#;
+        let message = reflect_rejected_compute_shader("compute_no_parameter_block", source);
+        assert!(
+            message.contains("declares 0 ParameterBlock globals"),
+            "unexpected error message: {message}"
+        );
+    }
+
+    // The render graph stages one uniform slot per pipeline, so a second block
+    // would be bound but never written.
+    #[cfg(not(windows))]
+    #[test]
+    fn two_parameter_blocks_are_rejected() {
+        let source = r#"#language slang 2026
+
+module two_parameter_blocks;
+
+struct First {
+    float4 tint;
+}
+
+struct Second {
+    float4 scale;
+}
+
+ParameterBlock<First> first;
+ParameterBlock<Second> second;
+
+[shader("vertex")]
+float4 vertMain(uint id: SV_VertexID) : SV_Position {
+    return second.scale;
+}
+
+[shader("fragment")]
+float4 fragMain() : SV_Target {
+    return first.tint;
+}
+"#;
+        let message = reflect_rejected_shader("two_parameter_blocks", source);
+        assert!(
+            message.contains("declares 2 ParameterBlock globals"),
+            "unexpected error message: {message}"
+        );
+    }
+
+    // An empty block still counts as one, so the empty-block check names it.
+    #[cfg(not(windows))]
+    #[test]
+    fn an_empty_parameter_block_is_rejected() {
+        let source = r#"#language slang 2026
+
+module empty_parameter_block;
+
+struct Empty {}
+
+ParameterBlock<Empty> params;
+
+[shader("vertex")]
+float4 vertMain(uint id: SV_VertexID) : SV_Position {
+    return float4(1.0);
+}
+
+[shader("fragment")]
+float4 fragMain() : SV_Target {
+    return float4(1.0);
+}
+"#;
+        let message = reflect_rejected_shader("empty_parameter_block", source);
+        assert!(
+            message.contains("ParameterBlock 'params' (Empty) has no fields"),
+            "unexpected error message: {message}"
         );
     }
 

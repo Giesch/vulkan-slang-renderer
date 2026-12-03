@@ -41,7 +41,8 @@ Last verified: 2026-09-19
   generated `gpu_read::GPURead` decoders is a blocking, diagnostic-only
   readback path for tests, not a frame-loop API (see `docs/testing.md`).
   `shaders.rs` is a façade over `mltrs-slang-reflection` plus the vulkan-facing
-  pieces: the `atlas` traits,
+  pieces: the `atlas` root trait, the `runtime` shader import witnesses
+  (`RuntimeShader<K, P>`, `RuntimeComputeShader<P>`),
   and the `ReflectionLayoutBindings` / `ToVk` / `VkCreate` / `SpvBytes`
   extension traits (the reflected types are defined in the other crate, so
   these cannot be inherent impls).
