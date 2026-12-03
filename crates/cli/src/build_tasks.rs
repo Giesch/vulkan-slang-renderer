@@ -1120,8 +1120,8 @@ fn gather_struct_defs(
             try_add_enum_def(&mut defs.enum_defs, &enum_field.enum_type);
 
             // A slang enum is laid out as its tag type, whose alignment equals
-            // its size. The name-based alignment helpers can't know that, so it
-            // travels with the field.
+            // its size. A `Named` field type doesn't record the tag, so the
+            // alignment travels with the field.
             Some(GeneratedStructFieldDefinition::new_with_align(
                 enum_field.field_name.to_snake_case(),
                 GeneratedType::named(enum_field.enum_type.type_name.clone()),
@@ -1325,7 +1325,7 @@ impl GeneratedStructDefinition {
                 } else {
                     let offset = field.offset.expect("readable field has reflected offset");
                     let end = offset + field.size.expect("readable field has reflected size");
-                    if field.rendered_type() == "glam::Vec3" {
+                    if field.field_type == GeneratedType::Glam(GlamType::Vec3) {
                         format!(
                             "{name}: glam::Vec3::from_array(<[f32; 3] as GPURead>::read_gpu(&bytes[{offset}..{end}])?),"
                         )
@@ -1399,8 +1399,9 @@ struct GeneratedStructFieldDefinition {
     offset: Option<usize>,
     /// reflected size within the GPU struct; None when offset is None
     size: Option<usize>,
-    /// the emitted Rust type's alignment, when the name-based helpers can't
-    /// derive it (generated enums). None means "look it up by type name".
+    /// explicit alignment when `field_type` can't supply it (generated enums,
+    /// whose scalar tag sets both GPU and `#[repr]` Rust alignment). None means
+    /// "derive it from `field_type`".
     rust_align: Option<usize>,
 }
 
@@ -1437,13 +1438,6 @@ impl GeneratedStructFieldDefinition {
 
     fn is_padding(&self) -> bool {
         matches!(self.field_type, GeneratedType::BytePadding(_))
-    }
-
-    /// Temporary bridge for the alignment, graph-containment, and readback
-    /// checks that still match emitted Rust spellings. Import resolution must
-    /// not use it.
-    fn rendered_type(&self) -> String {
-        self.field_type.to_string()
     }
 }
 
@@ -1568,13 +1562,12 @@ fn graph_split_def(
     }
 
     for field in &data_fields {
-        let rendered_type = field.rendered_type();
-        let element_type = graph_field_element_type(&rendered_type);
         anyhow::ensure!(
-            !resource_bearing.contains(element_type) && !is_graph_resource_type(element_type),
+            !nests_graph_resource(&field.field_type, resource_bearing),
             "render-graph split of '{params_type}': field '{}' nests resource \
-            fields through '{rendered_type}'; flatten them into the parameter block",
+            fields through '{}'; flatten them into the parameter block",
             field.field_name,
+            field.field_type,
         );
     }
 
@@ -1615,10 +1608,18 @@ fn graph_type_names(defs: &GeneratedTypeDefs) -> BTreeSet<String> {
         .collect()
 }
 
-fn is_graph_resource_type(ty: &str) -> bool {
-    ["BindlessHandle<", "Addr<", "ReadAddr<", "ImmutableAddr<"]
-        .iter()
-        .any(|prefix| ty.starts_with(prefix))
+/// Whether a field of `field_type` holds a graph resource, directly or through
+/// arrays and the `resource_bearing` structs.
+fn nests_graph_resource(field_type: &GeneratedType, resource_bearing: &BTreeSet<String>) -> bool {
+    let element = field_type.innermost_element();
+    if element.is_graph_resource() {
+        return true;
+    }
+
+    match element {
+        GeneratedType::Named(id) => resource_bearing.contains(id.as_str()),
+        _ => false,
+    }
 }
 
 /// Includes nested structs and arrays of resource-bearing structs.
@@ -1627,12 +1628,11 @@ fn resource_bearing_types(defs: &[GeneratedStructDefinition]) -> BTreeSet<String
     loop {
         let before = result.len();
         for def in defs {
-            if def.fields.iter().any(|field| {
-                let rendered_type = field.rendered_type();
-                let ty = graph_field_element_type(&rendered_type);
-
-                is_graph_resource_type(ty) || result.contains(ty)
-            }) {
+            let bears_resource = def
+                .fields
+                .iter()
+                .any(|field| nests_graph_resource(&field.field_type, &result));
+            if bears_resource {
                 result.insert(def.type_name.clone());
             }
         }
@@ -1641,17 +1641,6 @@ fn resource_bearing_types(defs: &[GeneratedStructDefinition]) -> BTreeSet<String
             return result;
         }
     }
-}
-
-fn graph_field_element_type(mut ty: &str) -> &str {
-    while let Some(inner) = ty.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
-        let Some((element, _)) = inner.rsplit_once(';') else {
-            break;
-        };
-        ty = element.trim();
-    }
-
-    ty
 }
 
 struct GeneratedFile {
@@ -1714,46 +1703,13 @@ fn assert_no_occupied_bytes_dropped(source_field: &StructField) {
     );
 }
 
-/// Parses an emitted Rust array type string `"[T; N]"` into `(T, N)`.
-fn parse_array_type(type_name: &str) -> Option<(&str, usize)> {
-    let inner = type_name.strip_prefix('[')?.strip_suffix(']')?;
-    let (element, count) = inner.rsplit_once("; ")?;
-    Some((element, count.trim().parse().ok()?))
-}
-
 /// Returns the GPU alignment of a generated field, preferring an alignment the
-/// field carries explicitly. A generated enum's type name says nothing about its
-/// tag width, and the by-name fallback would assume 16 for it.
+/// field carries explicitly. A generated enum is a `Named` type, which doesn't
+/// record its tag width and would otherwise fall back to 16.
 fn field_alignment(field: &GeneratedStructFieldDefinition) -> usize {
     field
         .rust_align
-        .unwrap_or_else(|| field_alignment_by_name(&field.rendered_type()))
-}
-
-/// Returns the alignment for a given Rust type name.
-/// These rules are the same for both std140 and std430 for basic types.
-fn field_alignment_by_name(type_name: &str) -> usize {
-    // arrays share their element's alignment in both std140 and std430
-    if let Some((element, _count)) = parse_array_type(type_name) {
-        return field_alignment_by_name(element);
-    }
-
-    match type_name {
-        "glam::Vec4" | "glam::UVec4" | "glam::IVec4" | "glam::Mat4" => 16,
-        "glam::Vec3" => 16, // vec3 has 16-byte alignment in both std140 and std430
-        "glam::Vec2" | "u64" => 8,
-        "f32" | "u32" | "i32" => 4,
-        // Addr<T> / ReadAddr<T> / ImmutableAddr<T> are repr(transparent) over u64
-        s if s.starts_with("Addr<")
-            || s.starts_with("ReadAddr<")
-            || s.starts_with("ImmutableAddr<") =>
-        {
-            8
-        }
-        // a DescriptorHandle is a uint2, which aligns to 8 in std140 and std430
-        s if s.starts_with("BindlessHandle<") => 8,
-        _ => 16, // assume 16 for unknown/struct types
-    }
+        .unwrap_or_else(|| field.field_type.gpu_alignment())
 }
 
 /// Rounds up to the next multiple of alignment
@@ -1761,51 +1717,15 @@ fn align_to(offset: usize, alignment: usize) -> usize {
     offset.div_ceil(alignment) * alignment
 }
 
-/// The actual Rust alignment of an emitted leaf type, or None for generated
-/// struct types (whose #[repr(C, align(N))] matches their GPU alignment by
-/// construction, so their reflected offsets are always placeable).
-fn rust_type_alignment(type_name: &str) -> Option<usize> {
-    if let Some((element, _count)) = parse_array_type(type_name) {
-        return rust_type_alignment(element);
-    }
-
-    Some(match type_name {
-        "f32" => std::mem::align_of::<f32>(),
-        "i32" => std::mem::align_of::<i32>(),
-        "u32" => std::mem::align_of::<u32>(),
-        "u64" => std::mem::align_of::<u64>(),
-        "glam::Vec2" => std::mem::align_of::<glam::Vec2>(),
-        "glam::Vec3" => std::mem::align_of::<glam::Vec3>(),
-        "glam::Vec4" => std::mem::align_of::<glam::Vec4>(),
-        // UVec4/IVec4 are repr(C) align-4 (no SIMD), unlike Vec4's align-16;
-        // that's fine — 4 divides every 16-multiple offset, and exact placement
-        // is proven by the emitted offset_of! asserts, which is also why the
-        // generated-file preamble's align_of assert stays Vec4-only.
-        "glam::UVec4" => std::mem::align_of::<glam::UVec4>(),
-        "glam::IVec4" => std::mem::align_of::<glam::IVec4>(),
-        "glam::Mat4" => std::mem::align_of::<glam::Mat4>(),
-        // Addr<T> / ReadAddr<T> / ImmutableAddr<T> are repr(transparent) over u64 for every T
-        s if s.starts_with("Addr<")
-            || s.starts_with("ReadAddr<")
-            || s.starts_with("ImmutableAddr<") =>
-        {
-            std::mem::align_of::<u64>()
-        }
-        // BindlessHandle<T> is repr(transparent) over u64 for every T
-        s if s.starts_with("BindlessHandle<") => std::mem::align_of::<u64>(),
-        _ => return None,
-    })
-}
-
 /// A reflected offset that isn't a multiple of the emitted Rust type's alignment
 /// cannot be reproduced with a #[repr(C)] field of that type — unreachable under
 /// std140/std430, so it means a non-std GPU layout leaked into codegen.
 fn check_rust_placeable(gen_field: &GeneratedStructFieldDefinition, expected_offset: usize) {
-    // an explicit alignment wins: a generated enum's type name isn't in the
-    // by-name table, which would otherwise skip the check entirely
+    // an explicit alignment wins: a generated enum is `Named`, for which
+    // `rust_alignment()` returns `None` and would otherwise skip the check
     let alignment = gen_field
         .rust_align
-        .or_else(|| rust_type_alignment(&gen_field.rendered_type()));
+        .or_else(|| gen_field.field_type.rust_alignment());
 
     if let Some(align) = alignment
         && !expected_offset.is_multiple_of(align)
@@ -1978,53 +1898,79 @@ fn reflect_slang_module_types(shaders_source_dir: &Path) -> HashMap<String, Stri
 /// Only types with a supported, wholly data-only representation get a decoder.
 /// Resolve nested types before splitting definitions into shared modules.
 fn mark_readable_structs(defs: &mut GeneratedTypeDefs) {
-    // Match the runtime GPURead codecs. A packed Vec3 field is decoded below
+    // Match the runtime GPURead codecs. A packed Vec3 field is decoded
     // from exactly 12 bytes; Vec3 arrays remain excluded because their std430
     // element stride is 16 bytes.
-    let mut readable: HashSet<String> = [
-        "f32",
-        "i32",
-        "u32",
-        "u64",
-        "glam::Vec2",
-        "glam::Vec4",
-        "glam::IVec4",
-        "glam::UVec4",
-        "glam::Mat4",
-    ]
-    .into_iter()
-    .map(str::to_owned)
-    .collect();
-    readable.extend(defs.enum_defs.iter().map(|def| def.type_name.clone()));
+    let mut readable_named: HashSet<String> = defs
+        .enum_defs
+        .iter()
+        .map(|def| def.type_name.clone())
+        .collect();
     loop {
         let mut changed = false;
         for def in &mut defs.struct_defs {
             if def.gpu_read || def.alignment.is_none() {
                 continue;
             }
+
             let Some(size) = def.expected_size else {
                 continue;
             };
-            if def.fields.iter().all(|field| {
-                let rendered_type = field.rendered_type();
-                field.is_padding()
-                    || (field
-                        .offset
-                        .zip(field.size)
-                        .is_some_and(|(offset, length)| {
-                            offset.checked_add(length).is_some_and(|end| end <= size)
-                        })
-                        && (readable.contains(graph_field_element_type(&rendered_type))
-                            || (rendered_type == "glam::Vec3" && field.size == Some(12))))
-            }) {
+
+            let all_fields_readable = def
+                .fields
+                .iter()
+                .all(|field| field_is_readable(field, size, &readable_named));
+            if all_fields_readable {
                 def.gpu_read = true;
-                readable.insert(def.type_name.clone());
+                readable_named.insert(def.type_name.clone());
                 changed = true;
             }
         }
+
         if !changed {
             break;
         }
+    }
+}
+
+/// Whether `field` of a struct of `struct_size` bytes can be decoded from its
+/// reflected byte range. Padding is zero-initialized rather than decoded.
+fn field_is_readable(
+    field: &GeneratedStructFieldDefinition,
+    struct_size: usize,
+    readable_named: &HashSet<String>,
+) -> bool {
+    if field.is_padding() {
+        return true;
+    }
+
+    let in_bounds = field
+        .offset
+        .zip(field.size)
+        .is_some_and(|(offset, length)| {
+            offset
+                .checked_add(length)
+                .is_some_and(|end| end <= struct_size)
+        });
+    if !in_bounds {
+        return false;
+    }
+
+    let packed_vec3 =
+        field.field_type == GeneratedType::Glam(GlamType::Vec3) && field.size == Some(12);
+    if packed_vec3 {
+        return true;
+    }
+
+    match field.field_type.innermost_element() {
+        GeneratedType::Scalar(_) => true,
+        GeneratedType::Glam(glam_type) => *glam_type != GlamType::Vec3,
+        GeneratedType::Named(id) => readable_named.contains(id.as_str()),
+        GeneratedType::Address { .. }
+        | GeneratedType::BindlessHandle(_)
+        | GeneratedType::BytePadding(_) => false,
+        GeneratedType::Array { .. } => unreachable!("innermost_element removes every array layer"),
     }
 }
 
@@ -3070,6 +3016,85 @@ mod tests {
         assert_eq!(readable, ["Outer", "Float3", "Float4"]);
     }
 
+    #[test]
+    fn readback_decodes_packed_vec3_and_zeroes_padding() {
+        let mut position = GeneratedStructFieldDefinition::new(
+            "position".into(),
+            GeneratedType::Glam(GlamType::Vec3),
+        );
+        position.offset = Some(0);
+        position.size = Some(12);
+        let mut id = GeneratedStructFieldDefinition::new(
+            "id".into(),
+            GeneratedType::Scalar(generated_type::Scalar::U32),
+        );
+        id.offset = Some(16);
+        id.size = Some(4);
+        let def = GeneratedStructDefinition::gpu_layout(
+            "Point".into(),
+            vec![
+                position,
+                GeneratedStructFieldDefinition::padding(0, 4),
+                id,
+                GeneratedStructFieldDefinition::padding(1, 12),
+            ],
+            Some(Alignment::Std430 {
+                struct_alignment: 16,
+            }),
+            Some(32),
+        );
+
+        assert_eq!(
+            def.read_fields(),
+            [
+                "position: glam::Vec3::from_array(<[f32; 3] as GPURead>::read_gpu(&bytes[0..12])?),",
+                "_padding_0: [0; 4],",
+                "id: GPURead::read_gpu(&bytes[16..20])?,",
+                "_padding_1: [0; 12],",
+            ],
+        );
+    }
+
+    /// A generated enum is a `Named` type, whose fallback GPU alignment is 16;
+    /// its tag alignment must come from the field instead.
+    #[test]
+    fn explicit_field_alignment_takes_precedence() {
+        let enum_field =
+            GeneratedStructFieldDefinition::new_with_align("mode".into(), named("Mode"), 4);
+        let struct_field = GeneratedStructFieldDefinition::new("inner".into(), named("Inner"));
+
+        assert_eq!(field_alignment(&enum_field), 4);
+        assert_eq!(field_alignment(&struct_field), 16);
+    }
+
+    #[test]
+    #[should_panic(expected = "field 'mode' has reflected offset 6")]
+    fn rust_placement_checks_explicit_enum_alignment() {
+        let enum_field =
+            GeneratedStructFieldDefinition::new_with_align("mode".into(), named("Mode"), 4);
+
+        check_rust_placeable(&enum_field, 6);
+    }
+
+    #[test]
+    #[should_panic(expected = "field 'uv' has reflected offset 2")]
+    fn rust_placement_rejects_offsets_misaligned_for_the_glam_type() {
+        let vec2 =
+            GeneratedStructFieldDefinition::new("uv".into(), GeneratedType::Glam(GlamType::Vec2));
+
+        check_rust_placeable(&vec2, 2);
+    }
+
+    /// Vec2's GPU alignment is 8, but glam::Vec2 aligns to 4, so an offset that
+    /// is only a multiple of 4 is still placeable in Rust.
+    #[test]
+    fn rust_placement_uses_the_emitted_glam_alignment() {
+        let vec2 =
+            GeneratedStructFieldDefinition::new("uv".into(), GeneratedType::Glam(GlamType::Vec2));
+
+        check_rust_placeable(&vec2, 4);
+    }
+
     // Tests for std140 and std430 alignment edge cases
     #[cfg(not(windows))]
     #[test]
@@ -3182,24 +3207,6 @@ mod tests {
         });
 
         gather_struct_defs(&field, &mut GeneratedTypeDefs::default(), None);
-    }
-
-    #[test]
-    fn parse_array_type_round_trips_emitted_arrays() {
-        assert_eq!(
-            parse_array_type("[glam::UVec4; 8]"),
-            Some(("glam::UVec4", 8))
-        );
-        assert_eq!(parse_array_type("[glam::Vec4; 4]"), Some(("glam::Vec4", 4)));
-        assert_eq!(parse_array_type("glam::Vec4"), None);
-        assert_eq!(parse_array_type("[glam::Vec4]"), None);
-    }
-
-    #[test]
-    fn array_fields_use_element_alignment() {
-        assert_eq!(field_alignment_by_name("[glam::IVec4; 3]"), 16);
-        assert_eq!(rust_type_alignment("[glam::Vec4; 4]"), Some(16));
-        assert_eq!(rust_type_alignment("[glam::UVec4; 8]"), Some(4));
     }
 
     // an example of incorrect generated code we should catch

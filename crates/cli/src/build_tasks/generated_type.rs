@@ -87,6 +87,76 @@ impl GeneratedType {
         }
     }
 
+    /// The element type left after removing every array layer.
+    pub(super) fn innermost_element(&self) -> &GeneratedType {
+        match self {
+            Self::Array { element, .. } => element.innermost_element(),
+            _ => self,
+        }
+    }
+
+    /// Whether this is a GPU address or bindless handle, the field types the
+    /// render graph resolves from bindings rather than copying as frame data.
+    pub(super) fn is_graph_resource(&self) -> bool {
+        matches!(self, Self::Address { .. } | Self::BindlessHandle(_))
+    }
+
+    /// The GPU alignment of a source field of this type. Leaf types and the
+    /// 16-byte vector arrays reflection admits align identically in std140 and
+    /// std430; `Named` carries no layout metadata and falls back to 16.
+    pub(super) fn gpu_alignment(&self) -> usize {
+        match self {
+            Self::Scalar(Scalar::F32 | Scalar::I32 | Scalar::U32) => 4,
+            Self::Scalar(Scalar::U64) => 8,
+            Self::Glam(GlamType::Vec2) => 8,
+            // vec3 has 16-byte alignment in both std140 and std430
+            Self::Glam(GlamType::Vec3) => 16,
+            Self::Glam(GlamType::Vec4 | GlamType::IVec4 | GlamType::UVec4 | GlamType::Mat4) => 16,
+            Self::Named(_) => 16,
+            // std430 arrays use element alignment (and reflected arrays only
+            // have 16-byte vector elements, so std140 agrees on those too)
+            Self::Array { element, .. } => element.gpu_alignment(),
+            // a buffer device address is a uint64; a DescriptorHandle is a uint2,
+            // which aligns to 8 in std140 and std430
+            Self::Address { .. } | Self::BindlessHandle(_) => 8,
+            Self::BytePadding(length) => {
+                panic!("[u8; {length}] padding is inserted after layout; it has no GPU alignment")
+            }
+        }
+    }
+
+    /// The alignment of the emitted Rust type, or None for generated structs and
+    /// enums: a struct's `#[repr(C, align(N))]` matches its GPU alignment by
+    /// construction, and an enum carries its tag alignment on the field.
+    pub(super) fn rust_alignment(&self) -> Option<usize> {
+        let alignment = match self {
+            Self::Scalar(Scalar::F32) => std::mem::align_of::<f32>(),
+            Self::Scalar(Scalar::I32) => std::mem::align_of::<i32>(),
+            Self::Scalar(Scalar::U32) => std::mem::align_of::<u32>(),
+            Self::Scalar(Scalar::U64) => std::mem::align_of::<u64>(),
+            Self::Glam(GlamType::Vec2) => std::mem::align_of::<glam::Vec2>(),
+            Self::Glam(GlamType::Vec3) => std::mem::align_of::<glam::Vec3>(),
+            Self::Glam(GlamType::Vec4) => std::mem::align_of::<glam::Vec4>(),
+            // UVec4/IVec4 are repr(C) align-4 (no SIMD), unlike Vec4's align-16;
+            // that's fine — 4 divides every 16-multiple offset, and exact placement
+            // is proven by the emitted offset_of! asserts, which is also why the
+            // generated-file preamble's align_of assert stays Vec4-only.
+            Self::Glam(GlamType::IVec4) => std::mem::align_of::<glam::IVec4>(),
+            Self::Glam(GlamType::UVec4) => std::mem::align_of::<glam::UVec4>(),
+            Self::Glam(GlamType::Mat4) => std::mem::align_of::<glam::Mat4>(),
+            Self::Named(_) => return None,
+            Self::Array { element, .. } => return element.rust_alignment(),
+            // Addr<T> / ReadAddr<T> / ImmutableAddr<T> and BindlessHandle<T> are
+            // repr(transparent) over u64 for every T
+            Self::Address { .. } | Self::BindlessHandle(_) => std::mem::align_of::<u64>(),
+            Self::BytePadding(length) => {
+                panic!("[u8; {length}] padding is inserted after layout; it is not a source field")
+            }
+        };
+
+        Some(alignment)
+    }
+
     /// The generated type referenced by this field type (looking through arrays
     /// and address wrappers), if any. Does not traverse into that type's own
     /// fields, because the module defining that type imports its own field types.
@@ -197,6 +267,103 @@ mod tests {
 
         for (generated_type, expected) in cases {
             assert_eq!(generated_type.to_string(), expected, "{generated_type:?}");
+        }
+    }
+
+    /// The GPU alignment is the shader layout rule; the Rust alignment is what
+    /// the emitted glam type actually has. They differ for several glam types,
+    /// so neither query may stand in for the other.
+    #[test]
+    fn gpu_and_rust_alignments_are_independent() {
+        let cases = [
+            (GeneratedType::Scalar(Scalar::F32), 4, Some(4)),
+            (GeneratedType::Scalar(Scalar::U64), 8, Some(8)),
+            (GeneratedType::Glam(GlamType::Vec2), 8, Some(4)),
+            (GeneratedType::Glam(GlamType::Vec3), 16, Some(4)),
+            (GeneratedType::Glam(GlamType::Vec4), 16, Some(16)),
+            (GeneratedType::Glam(GlamType::IVec4), 16, Some(4)),
+            (GeneratedType::Glam(GlamType::UVec4), 16, Some(4)),
+            (GeneratedType::Glam(GlamType::Mat4), 16, Some(16)),
+            (GeneratedType::named("Inner"), 16, None),
+            (
+                GeneratedType::Address {
+                    access: PointerAccess::Read,
+                    pointee: TypeId::new("Inner"),
+                },
+                8,
+                Some(8),
+            ),
+            (
+                GeneratedType::BindlessHandle(DescriptorHandleShape::RwTexture2D),
+                8,
+                Some(8),
+            ),
+        ];
+
+        for (generated_type, gpu, rust) in cases {
+            assert_eq!(generated_type.gpu_alignment(), gpu, "{generated_type}");
+            assert_eq!(generated_type.rust_alignment(), rust, "{generated_type}");
+        }
+    }
+
+    #[test]
+    fn nested_arrays_use_the_innermost_element_alignment() {
+        let nested = GeneratedType::array(
+            GeneratedType::array(GeneratedType::Glam(GlamType::UVec4), 2),
+            3,
+        );
+
+        assert_eq!(
+            nested.innermost_element(),
+            &GeneratedType::Glam(GlamType::UVec4)
+        );
+        assert_eq!(nested.gpu_alignment(), 16);
+        assert_eq!(nested.rust_alignment(), Some(4));
+    }
+
+    #[test]
+    #[should_panic(expected = "[u8; 4] padding is inserted after layout")]
+    fn padding_has_no_gpu_alignment() {
+        GeneratedType::BytePadding(4).gpu_alignment();
+    }
+
+    #[test]
+    #[should_panic(expected = "[u8; 4] padding is inserted after layout")]
+    fn padding_has_no_rust_alignment() {
+        GeneratedType::BytePadding(4).rust_alignment();
+    }
+
+    #[test]
+    fn graph_resources_are_addresses_and_bindless_handles() {
+        let cases = [
+            (
+                GeneratedType::Address {
+                    access: PointerAccess::Immutable,
+                    pointee: TypeId::new("Vertex"),
+                },
+                true,
+            ),
+            (
+                GeneratedType::BindlessHandle(DescriptorHandleShape::Sampler2D),
+                true,
+            ),
+            (GeneratedType::named("Vertex"), false),
+            (GeneratedType::Scalar(Scalar::U64), false),
+            (
+                GeneratedType::array(
+                    GeneratedType::BindlessHandle(DescriptorHandleShape::Sampler2D),
+                    2,
+                ),
+                false,
+            ),
+        ];
+
+        for (generated_type, expected) in cases {
+            assert_eq!(
+                generated_type.is_graph_resource(),
+                expected,
+                "{generated_type}"
+            );
         }
     }
 
