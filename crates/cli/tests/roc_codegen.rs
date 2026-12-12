@@ -161,7 +161,10 @@ fn real_roc_codegen_gate() {
     let missing = compiled.join("basic_triangle.vert.spv");
     let saved = fs::read(&missing).unwrap();
     fs::remove_file(&missing).unwrap();
-    let missing_output = roc_test(roc, &generated, &consumer);
+    // Test `BasicTriangle.roc`, which directly imports the SPIR-V file. With the file
+    // missing, Roc release-fast-4ac204d0 segfaults in its `arc` stage when the checked
+    // module reaches `BasicTriangle.roc` through another import, as `Consumer.roc` does.
+    let missing_output = roc_test(roc, &generated, &generated.join("BasicTriangle.roc"));
     fs::write(&missing, saved).unwrap();
     assert!(!missing_output.status.success());
     let missing_error = format!(
