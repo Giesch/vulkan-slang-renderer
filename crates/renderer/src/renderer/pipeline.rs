@@ -387,6 +387,28 @@ impl<K: GraphicsDrawCall, P> PipelineConfig<'_, K, P> {
     }
 }
 
+impl<'t, K: GraphicsDrawCall, P> PipelineConfig<'t, K, P> {
+    /// Hidden constructor called by generated `pipeline_config()`. Codegen
+    /// chooses `K` from reflection.
+    #[doc(hidden)]
+    pub fn from_generated(
+        shader: Box<dyn ShaderAtlasEntry>,
+        texture_handles: Vec<&'t TextureHandle>,
+        uniform_buffer_handles: Vec<RawUniformBufferHandle>,
+        storage_texture_handles: Vec<&'t StorageTextureHandle>,
+    ) -> Self {
+        Self {
+            shader,
+            _draw_call: PhantomData,
+            _push: PhantomData,
+            texture_handles,
+            uniform_buffer_handles,
+            storage_texture_handles,
+            raster_state: RasterState::default(),
+        }
+    }
+}
+
 impl<K: DrawCall, P> PipelineConfig<'_, K, P> {
     /// Bake this pipeline with explicit fixed-function raster state instead of
     /// [`RasterState::default()`] (which reproduces the renderer's original
@@ -495,6 +517,25 @@ pub struct ComputePipelineConfig<'t, P = NoPush> {
     pub(super) uniform_buffer_handles: Vec<RawUniformBufferHandle>,
     pub(super) storage_texture_handles: Vec<&'t StorageTextureHandle>,
     _push: PhantomData<P>,
+}
+
+impl<'t, P> ComputePipelineConfig<'t, P> {
+    /// Hidden constructor called by generated `pipeline_config()`.
+    #[doc(hidden)]
+    pub fn from_generated(
+        shader: Box<dyn ComputeShaderAtlasEntry>,
+        texture_handles: Vec<&'t TextureHandle>,
+        uniform_buffer_handles: Vec<RawUniformBufferHandle>,
+        storage_texture_handles: Vec<&'t StorageTextureHandle>,
+    ) -> Self {
+        Self {
+            shader,
+            texture_handles,
+            uniform_buffer_handles,
+            storage_texture_handles,
+            _push: PhantomData,
+        }
+    }
 }
 
 // fields are pub because generated compute atlas entries construct this directly
