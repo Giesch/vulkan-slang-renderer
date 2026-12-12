@@ -1191,7 +1191,6 @@ dependencies = [
  "facet",
  "facet-core",
  "glam",
- "heck",
  "log",
  "mltrs-cli",
  "mltrs-render-graph",
