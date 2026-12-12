@@ -1372,6 +1372,7 @@ impl Renderer {
         &mut self,
         picking_config: PipelineConfig<Graphics, NoPush>,
     ) -> anyhow::Result<PickingPipelineHandle> {
+        #[cfg(debug_assertions)]
         picking_config.validate_shader_interface()?;
 
         // Lazily initialize picking resources on first use
@@ -1588,8 +1589,9 @@ impl Renderer {
         &mut self,
         config: PipelineConfig<K, P>,
     ) -> anyhow::Result<RendererPipeline> {
-        // checked up front so the bail happens before create_graphics_pipeline
-        // below allocates a vk::Pipeline we would then have to leak
+        // debug-only, and before create_graphics_pipeline below allocates a
+        // vk::Pipeline we would then have to leak
+        #[cfg(debug_assertions)]
         config.validate_shader_interface()?;
 
         let pipeline_layout = ShaderPipelineLayout::create_from_atlas(

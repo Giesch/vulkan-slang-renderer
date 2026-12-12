@@ -97,14 +97,16 @@ draw-call kind, decided by the shader:
 
 | Vertex entry point | Generated `pipeline_config()` | Kind `K` | Draws |
 | --- | --- | --- | --- |
-| does not read `SV_DrawIndex` | `PipelineConfig<'_, Graphics, P>` (`build_graphics`) | `Graphics` | vertex-count, indexed, index-range |
-| reads `SV_DrawIndex` | `PipelineConfig<'_, GraphicsIndirect, P>` (`build_graphics_indirect`) | `GraphicsIndirect` | indexed-indirect |
+| does not read `SV_DrawIndex` | `PipelineConfig<'_, Graphics, P>` | `Graphics` | vertex-count, indexed, index-range |
+| reads `SV_DrawIndex` | `PipelineConfig<'_, GraphicsIndirect, P>` | `GraphicsIndirect` | indexed-indirect |
 
 Compute pipelines are `PipelineHandle<Compute, P>`. The handle's fields are
 private, so a handle cannot be built or relabeled outside the renderer.
-`create_pipeline` checks the shader against `K` before it allocates anything,
-which matters for a `RuntimeShader` built by hand: a vertex struct parameter is
-rejected, and `SV_DrawIndex` must be read exactly when `K` is
+Generated Rust code calls hidden `PipelineConfig::from_generated` or
+`ComputePipelineConfig::from_generated`, using the graphics draw-call kind `K`
+that codegen chose from reflection. Only debug builds re-check the vertex
+interface at pipeline creation, before anything is allocated: a vertex struct
+parameter is rejected, and `SV_DrawIndex` must be read exactly when `K` is
 `GraphicsIndirect`.
 
 Vertices live in an ordinary buffer, usually a singleton buffer bound through
@@ -329,9 +331,9 @@ length is an execution error before submission. Dynamic nodes lower through
 the same `LowerCtx` and pass the same validation as typed nodes; they carry no
 resource bindings or push block yet. A `Vec<N>` of one node type is a node
 whose frame is a `Vec<N::Frame>` of the same length, checked at execution.
-The host creates the uniform buffer with `create_uniform_buffer_bytes` and the
-pipeline from a `RuntimeShader` (`shaders::runtime`) with
-`PipelineConfigBuilder::build_graphics`, which yields a
+The host creates the uniform buffer with `create_uniform_buffer_bytes` and
+builds the pipeline config from a `RuntimeShader` (`shaders::runtime`) with
+`PipelineConfig::from_generated`, producing a
 `PipelineHandle<Graphics, NoPush>`. Indirect draws have no dynamic form.
 
 Compute parameter blocks with resource bindings require

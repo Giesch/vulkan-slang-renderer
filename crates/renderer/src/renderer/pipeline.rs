@@ -344,12 +344,11 @@ pub struct PipelineConfig<'t, K: DrawCall, P = NoPush> {
     pub(super) raster_state: RasterState,
 }
 
+#[cfg(debug_assertions)]
 impl<K: GraphicsDrawCall, P> PipelineConfig<'_, K, P> {
-    /// Checks the shader's vertex entry point against the draw-call kind.
-    /// Runs before any GPU allocation, so a rejected config leaks nothing.
-    ///
-    /// A runtime shader's reflection is not checked by codegen, so a vertex
-    /// input struct or a `SV_DrawIndex` mismatch with `K` is caught here.
+    /// Debug-only check of the shader's vertex entry point against the
+    /// draw-call kind. Runs before any GPU allocation, so a rejected config
+    /// leaks nothing.
     pub(super) fn validate_shader_interface(&self) -> anyhow::Result<()> {
         let shader_name = self.shader.source_file_name();
         let vertex_entry_point = &self.shader.reflection_json().vertex_entry_point;
@@ -368,18 +367,14 @@ impl<K: GraphicsDrawCall, P> PipelineConfig<'_, K, P> {
         anyhow::ensure!(
             declares_draw_index == K::DECLARES_DRAW_INDEX,
             "pipeline for {shader_name} was built as {}, but its vertex entry point '{}' {} \
-             SV_DrawIndex; use {} instead",
+             SV_DrawIndex; codegen chooses the draw-call kind from reflection, so the \
+             bindings are stale; regenerate them with `mltrs shaders compile`",
             std::any::type_name::<K>(),
             vertex_entry_point.entry_point_name,
             if declares_draw_index {
                 "reads"
             } else {
                 "does not read"
-            },
-            if declares_draw_index {
-                "PipelineConfigBuilder::build_graphics_indirect"
-            } else {
-                "PipelineConfigBuilder::build_graphics"
             },
         );
 
@@ -389,7 +384,8 @@ impl<K: GraphicsDrawCall, P> PipelineConfig<'_, K, P> {
 
 impl<'t, K: GraphicsDrawCall, P> PipelineConfig<'t, K, P> {
     /// Hidden constructor called by generated `pipeline_config()`. Codegen
-    /// chooses `K` from reflection.
+    /// chooses `K` from reflection; pipeline creation re-checks it only in
+    /// debug builds.
     #[doc(hidden)]
     pub fn from_generated(
         shader: Box<dyn ShaderAtlasEntry>,
@@ -417,43 +413,6 @@ impl<K: DrawCall, P> PipelineConfig<'_, K, P> {
         self.raster_state = raster_state;
 
         self
-    }
-}
-
-/// The fields every graphics pipeline config shares. The terminal method —
-/// [`Self::build_graphics`] or [`Self::build_graphics_indirect`] — decides the
-/// draw-call kind; it must agree with whether the shader reads `SV_DrawIndex`,
-/// which `Renderer::create_pipeline` checks before any GPU allocation.
-pub struct PipelineConfigBuilder<'t> {
-    pub shader: Box<dyn ShaderAtlasEntry>,
-    pub texture_handles: Vec<&'t TextureHandle>,
-    pub uniform_buffer_handles: Vec<RawUniformBufferHandle>,
-    pub storage_texture_handles: Vec<&'t StorageTextureHandle>,
-}
-
-impl<'t> PipelineConfigBuilder<'t> {
-    /// Terminal call for a shader drawn with direct vertex-count or indexed
-    /// draws; its vertex entry point must not read `SV_DrawIndex`.
-    pub fn build_graphics<P>(self) -> PipelineConfig<'t, Graphics, P> {
-        self.into_config()
-    }
-
-    /// Terminal call for a shader drawn with indexed-indirect draws; its
-    /// vertex entry point must read `SV_DrawIndex`.
-    pub fn build_graphics_indirect<P>(self) -> PipelineConfig<'t, GraphicsIndirect, P> {
-        self.into_config()
-    }
-
-    fn into_config<K: DrawCall, P>(self) -> PipelineConfig<'t, K, P> {
-        PipelineConfig {
-            shader: self.shader,
-            _draw_call: PhantomData,
-            _push: PhantomData,
-            texture_handles: self.texture_handles,
-            uniform_buffer_handles: self.uniform_buffer_handles,
-            storage_texture_handles: self.storage_texture_handles,
-            raster_state: RasterState::default(),
-        }
     }
 }
 
@@ -538,31 +497,11 @@ impl<'t, P> ComputePipelineConfig<'t, P> {
     }
 }
 
-// fields are pub because generated compute atlas entries construct this directly
-pub struct ComputePipelineConfigBuilder<'t> {
-    pub shader: Box<dyn ComputeShaderAtlasEntry>,
-    pub texture_handles: Vec<&'t TextureHandle>,
-    pub uniform_buffer_handles: Vec<RawUniformBufferHandle>,
-    pub storage_texture_handles: Vec<&'t StorageTextureHandle>,
-}
-
-impl<'t> ComputePipelineConfigBuilder<'t> {
-    pub fn build<P>(self) -> ComputePipelineConfig<'t, P> {
-        ComputePipelineConfig {
-            shader: self.shader,
-            texture_handles: self.texture_handles,
-            uniform_buffer_handles: self.uniform_buffer_handles,
-            storage_texture_handles: self.storage_texture_handles,
-            _push: PhantomData,
-        }
-    }
-}
-
-#[cfg(test)]
+#[cfg(all(test, debug_assertions))]
 mod tests {
     //! `validate_shader_interface` runs at the top of `Renderer::init_pipeline`
-    //! and `create_picking_pipeline`, before anything is allocated, so these
-    //! configs exercise the pre-allocation checks with no GPU.
+    //! and `create_picking_pipeline` in debug builds, before anything is
+    //! allocated, so these configs exercise the checks with no GPU.
 
     use mltrs_slang_reflection::json::{
         EntryPointParameter, ReflectionJson, ScalarEntryPointParameter, ScalarType,
@@ -585,16 +524,16 @@ mod tests {
             .collect()
     }
 
-    fn builder(reflection: &ReflectionJson) -> PipelineConfigBuilder<'static> {
+    fn config<K: GraphicsDrawCall>(reflection: &ReflectionJson) -> PipelineConfig<'static, K> {
         let module = spv_module();
         let reflection = serde_json::to_string(reflection).unwrap();
 
-        PipelineConfigBuilder {
-            shader: Box::new(RuntimeShader::new(&reflection, &module, &module).unwrap()),
-            texture_handles: vec![],
-            uniform_buffer_handles: vec![],
-            storage_texture_handles: vec![],
-        }
+        PipelineConfig::from_generated(
+            Box::new(RuntimeShader::new(&reflection, &module, &module).unwrap()),
+            vec![],
+            vec![],
+            vec![],
+        )
     }
 
     fn vertex_pulling() -> ReflectionJson {
@@ -638,45 +577,40 @@ mod tests {
 
     #[test]
     fn a_graphics_config_for_a_vertex_id_shader_is_accepted() {
-        builder(&vertex_pulling())
-            .build_graphics::<NoPush>()
+        config::<Graphics>(&vertex_pulling())
             .validate_shader_interface()
             .unwrap();
     }
 
     #[test]
     fn a_graphics_indirect_config_for_a_draw_index_shader_is_accepted() {
-        builder(&draw_index_reading())
-            .build_graphics_indirect::<NoPush>()
+        config::<GraphicsIndirect>(&draw_index_reading())
             .validate_shader_interface()
             .unwrap();
     }
 
     #[test]
     fn a_graphics_config_for_a_draw_index_shader_is_rejected() {
-        let config = builder(&draw_index_reading()).build_graphics::<NoPush>();
-        let err = error_of(&config);
+        let err = error_of(&config::<Graphics>(&draw_index_reading()));
         assert!(err.contains("reads SV_DrawIndex"), "{err}");
-        assert!(err.contains("build_graphics_indirect"), "{err}");
+        assert!(err.contains("mltrs shaders compile"), "{err}");
     }
 
     #[test]
     fn a_graphics_indirect_config_for_a_vertex_id_shader_is_rejected() {
-        let config = builder(&vertex_pulling()).build_graphics_indirect::<NoPush>();
-        let err = error_of(&config);
+        let err = error_of(&config::<GraphicsIndirect>(&vertex_pulling()));
         assert!(err.contains("does not read SV_DrawIndex"), "{err}");
-        assert!(err.contains("build_graphics"), "{err}");
+        assert!(err.contains("mltrs shaders compile"), "{err}");
     }
 
     #[test]
     fn a_vertex_struct_input_is_rejected_for_either_kind() {
-        let graphics = builder(&vertex_struct_input()).build_graphics::<NoPush>();
-        let err = error_of(&graphics);
+        let err = error_of(&config::<Graphics>(&vertex_struct_input()));
         assert!(err.contains("fragVertex"), "{err}");
         assert!(err.contains("SV_VertexID"), "{err}");
         assert!(err.contains("mltrs::ImmutableAddr<T>"), "{err}");
 
-        let indirect = builder(&vertex_struct_input()).build_graphics_indirect::<NoPush>();
+        let indirect = config::<GraphicsIndirect>(&vertex_struct_input());
         assert!(error_of(&indirect).contains("vertex input structs"));
     }
 }

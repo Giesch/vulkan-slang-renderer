@@ -43,21 +43,7 @@ impl DrawCall for GraphicsIndirect {}
 
 pub struct LayoutDescription;
 
-pub struct PipelineConfigBuilder<'a> {
-    pub shader: Box<dyn crate::shaders::atlas::ShaderAtlasEntry>,
-    pub texture_handles: Vec<&'a TextureHandle>,
-    pub uniform_buffer_handles: Vec<RawUniformBufferHandle>,
-    pub storage_texture_handles: Vec<&'a StorageTextureHandle>,
-}
-
 pub struct ComputePipelineConfig<'a, P = NoPush>(PhantomData<(&'a (), P)>);
-
-pub struct ComputePipelineConfigBuilder<'a> {
-    pub shader: Box<dyn crate::shaders::atlas::ComputeShaderAtlasEntry>,
-    pub texture_handles: Vec<&'a TextureHandle>,
-    pub uniform_buffer_handles: Vec<RawUniformBufferHandle>,
-    pub storage_texture_handles: Vec<&'a StorageTextureHandle>,
-}
 
 impl<'a, K: DrawCall, P> PipelineConfig<'a, K, P> {
     #[doc(hidden)]
@@ -79,22 +65,6 @@ impl<'a, P> ComputePipelineConfig<'a, P> {
         _uniform_buffer_handles: Vec<RawUniformBufferHandle>,
         _storage_texture_handles: Vec<&'a StorageTextureHandle>,
     ) -> Self {
-        ComputePipelineConfig(PhantomData)
-    }
-}
-
-impl<'a> PipelineConfigBuilder<'a> {
-    pub fn build_graphics<P>(self) -> PipelineConfig<'a, Graphics, P> {
-        PipelineConfig(PhantomData)
-    }
-
-    pub fn build_graphics_indirect<P>(self) -> PipelineConfig<'a, GraphicsIndirect, P> {
-        PipelineConfig(PhantomData)
-    }
-}
-
-impl<'a> ComputePipelineConfigBuilder<'a> {
-    pub fn build<P>(self) -> ComputePipelineConfig<'a, P> {
         ComputePipelineConfig(PhantomData)
     }
 }

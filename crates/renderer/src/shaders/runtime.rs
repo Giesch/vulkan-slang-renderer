@@ -1,5 +1,6 @@
-//! A shader entry built at runtime from precompiled SPIR-V and reflection JSON,
-//! for hosts whose shaders are not generated Rust bindings.
+//! A [`ShaderAtlasEntry`] over precompiled SPIR-V and reflection JSON, for
+//! generated hosts that load codegen output at runtime instead of through
+//! generated Rust bindings.
 
 use std::ffi::CString;
 
