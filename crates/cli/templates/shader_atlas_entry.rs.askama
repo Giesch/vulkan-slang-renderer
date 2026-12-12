@@ -154,13 +154,12 @@ impl {{ shader_impl.shader_type_name }} {
 {%- endfor +%}
         ];
 
-        PipelineConfigBuilder {
-            shader: Box::new(self.clone()),
+        PipelineConfig::from_generated(
+            Box::new(self.clone()),
             texture_handles,
             uniform_buffer_handles,
             storage_texture_handles,
-        }
-        .{{ shader_impl.build_method() }}()
+        )
     }
 
     fn vert_entry_point_name(&self) -> CString {

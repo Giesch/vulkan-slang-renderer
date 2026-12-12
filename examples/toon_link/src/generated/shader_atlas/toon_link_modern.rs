@@ -411,13 +411,12 @@ impl Shader {
         let storage_texture_handles = vec![
         ];
 
-        PipelineConfigBuilder {
-            shader: Box::new(self.clone()),
+        PipelineConfig::from_generated(
+            Box::new(self.clone()),
             texture_handles,
             uniform_buffer_handles,
             storage_texture_handles,
-        }
-        .build_graphics_indirect()
+        )
     }
 
     fn vert_entry_point_name(&self) -> CString {

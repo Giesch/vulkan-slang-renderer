@@ -187,13 +187,12 @@ impl Shader {
         let storage_texture_handles = vec![
         ];
 
-        ComputePipelineConfigBuilder {
-            shader: Box::new(self.clone()),
+        ComputePipelineConfig::from_generated(
+            Box::new(self.clone()),
             texture_handles,
             uniform_buffer_handles,
             storage_texture_handles,
-        }
-        .build()
+        )
     }
 
     fn comp_entry_point_name(&self) -> CString {

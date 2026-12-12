@@ -638,15 +638,6 @@ impl GeneratedShaderImpl {
 
         format!("PipelineConfig<'a, {draw_marker}, {push_slot}>")
     }
-
-    /// The matching `PipelineConfigBuilder` terminal call. Must stay in sync
-    /// with [`Self::config_return_type`] — both key off `draw_kind`.
-    fn build_method(&self) -> &str {
-        match self.draw_kind {
-            GraphicsDrawKind::Graphics => "build_graphics",
-            GraphicsDrawKind::GraphicsIndirect => "build_graphics_indirect",
-        }
-    }
 }
 
 /// The emitted Rust module name for a compute shader, suffixed so

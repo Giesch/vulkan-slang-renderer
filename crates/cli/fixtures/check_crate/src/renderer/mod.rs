@@ -59,6 +59,30 @@ pub struct ComputePipelineConfigBuilder<'a> {
     pub storage_texture_handles: Vec<&'a StorageTextureHandle>,
 }
 
+impl<'a, K: DrawCall, P> PipelineConfig<'a, K, P> {
+    #[doc(hidden)]
+    pub fn from_generated(
+        _shader: Box<dyn crate::shaders::atlas::ShaderAtlasEntry>,
+        _texture_handles: Vec<&'a TextureHandle>,
+        _uniform_buffer_handles: Vec<RawUniformBufferHandle>,
+        _storage_texture_handles: Vec<&'a StorageTextureHandle>,
+    ) -> Self {
+        PipelineConfig(PhantomData)
+    }
+}
+
+impl<'a, P> ComputePipelineConfig<'a, P> {
+    #[doc(hidden)]
+    pub fn from_generated(
+        _shader: Box<dyn crate::shaders::atlas::ComputeShaderAtlasEntry>,
+        _texture_handles: Vec<&'a TextureHandle>,
+        _uniform_buffer_handles: Vec<RawUniformBufferHandle>,
+        _storage_texture_handles: Vec<&'a StorageTextureHandle>,
+    ) -> Self {
+        ComputePipelineConfig(PhantomData)
+    }
+}
+
 impl<'a> PipelineConfigBuilder<'a> {
     pub fn build_graphics<P>(self) -> PipelineConfig<'a, Graphics, P> {
         PipelineConfig(PhantomData)
