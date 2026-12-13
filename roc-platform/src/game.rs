@@ -17,9 +17,11 @@ use mltrs::renderer::{
     StencilMode, UniformBufferHandle, UniformBytes,
 };
 use mltrs::shaders::atlas::NoAtlas;
+use mltrs::shaders::json::ReflectionJson;
 use mltrs::shaders::runtime::{RuntimeComputeShader, RuntimeShader};
 
 use crate::graph_lifecycle::GraphLifecycle;
+use crate::graphics_draw_kind::{GraphicsDrawKind, graphics_draw_kind};
 use crate::host_graph::{
     HostBuffer, HostBufferContents, HostBufferRole, HostGraphDefinition, HostPipeline,
     HostPipelineStages, HostRasterState,
@@ -388,40 +390,47 @@ fn create_pipeline(
                 fragment_spv,
                 raster,
             },
-            kind @ (PipelineKind::Graphics | PipelineKind::GraphicsIndirect),
+            declared_kind @ (PipelineKind::Graphics | PipelineKind::GraphicsIndirect),
         ) => {
             let raster_state = raster_state(raster);
 
-            if kind == PipelineKind::Graphics {
-                let shader = RuntimeShader::<Graphics, DynamicPush>::new(
-                    &pipeline.reflection_json,
-                    vertex_spv,
-                    fragment_spv,
-                )?;
-                let config = PipelineConfigBuilder {
-                    shader,
-                    texture_handles: vec![],
-                    uniform_buffer_handles,
-                    storage_texture_handles: vec![],
+            let reflection: ReflectionJson = serde_json::from_str(&pipeline.reflection_json)?;
+            match graphics_draw_kind(
+                declared_kind,
+                reflection.vertex_entry_point.declares_draw_index(),
+            )? {
+                GraphicsDrawKind::Direct => {
+                    let shader = RuntimeShader::<Graphics, DynamicPush>::new(
+                        &pipeline.reflection_json,
+                        vertex_spv,
+                        fragment_spv,
+                    )?;
+                    let config = PipelineConfigBuilder {
+                        shader,
+                        texture_handles: vec![],
+                        uniform_buffer_handles,
+                        storage_texture_handles: vec![],
+                    }
+                    .build()
+                    .with_raster_state(raster_state);
+                    HostPipelineHandle::Graphics(renderer.create_pipeline(config)?)
                 }
-                .build()
-                .with_raster_state(raster_state);
-                HostPipelineHandle::Graphics(renderer.create_pipeline(config)?)
-            } else {
-                let shader = RuntimeShader::<GraphicsIndirect, DynamicPush>::new(
-                    &pipeline.reflection_json,
-                    vertex_spv,
-                    fragment_spv,
-                )?;
-                let config = PipelineConfigBuilder {
-                    shader,
-                    texture_handles: vec![],
-                    uniform_buffer_handles,
-                    storage_texture_handles: vec![],
+                GraphicsDrawKind::Indirect => {
+                    let shader = RuntimeShader::<GraphicsIndirect, DynamicPush>::new(
+                        &pipeline.reflection_json,
+                        vertex_spv,
+                        fragment_spv,
+                    )?;
+                    let config = PipelineConfigBuilder {
+                        shader,
+                        texture_handles: vec![],
+                        uniform_buffer_handles,
+                        storage_texture_handles: vec![],
+                    }
+                    .build()
+                    .with_raster_state(raster_state);
+                    HostPipelineHandle::GraphicsIndirect(renderer.create_pipeline(config)?)
                 }
-                .build()
-                .with_raster_state(raster_state);
-                HostPipelineHandle::GraphicsIndirect(renderer.create_pipeline(config)?)
             }
         }
         (HostPipelineStages::Compute { compute_spv }, PipelineKind::Compute) => {

@@ -12,6 +12,7 @@ use mltrs::game::Game;
 
 mod game;
 mod graph_lifecycle;
+mod graphics_draw_kind;
 mod host_graph;
 mod shaders_source_dir;
 
