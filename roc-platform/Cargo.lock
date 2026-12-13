@@ -642,6 +642,8 @@ dependencies = [
  "eros",
  "log",
  "mltrs",
+ "mltrs-render-graph",
+ "serde_json",
 ]
 
 [[package]]

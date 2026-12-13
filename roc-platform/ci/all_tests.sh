@@ -72,7 +72,7 @@ fi
 echo ""
 echo "--- host CPU tests ---"
 if cargo test --manifest-path tests/lifecycle/Cargo.toml; then
-    echo "PASS: graph lifecycle and shaders_source_dir resolution"
+    echo "PASS: graph lifecycle, shaders_source_dir resolution, and graphics draw kind"
 else
     echo "FAIL(host CPU tests): cargo test failed"
     failed=1
