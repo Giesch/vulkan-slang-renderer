@@ -42,17 +42,18 @@ Each entry states what's wrong, why it's tolerable today, and what "done" means.
 - **18.** [Reference-counted handles instead of copied buffer slot keys](#18-reference-counted-handles-instead-of-copied-buffer-slot-keys) — **open**: `validate_buffers` still runs per execute across split buffer slot kinds; real handle drops do not yet reclaim renderer slots
 - **19.** [Borrow upload frame inputs instead of cloning into a Vec](#19-borrow-upload-frame-inputs-instead-of-cloning-into-a-vec) — unnecessary per-frame allocation and copy
 - **23.** [Profile zeroed-holes packing vs. step-by-step `AssemblyProgram` splicing for split uniform/push blocks](#23-profile-zeroed-holes-packing-vs-step-by-step-assemblyprogram-splicing-for-split-uniformpush-blocks) — **open, deferred**: `AssemblyProgram` is not yet wired into frame execution or exercised by a multi-draw Roc scene
-- **24.** [Runtime flag for dev-time bounds and resource validation in prebuilt hosts](#24-runtime-flag-for-dev-time-bounds-and-resource-validation-in-prebuilt-hosts) — **open, scope changed**: the index bounds scan is selected by `cfg!(debug_assertions)`, while the `RenderGraphValidate.roc` fallback does not exist today
+- **24.** [Runtime flag for dev-time bounds and resource validation in prebuilt hosts](#24-runtime-flag-for-dev-time-bounds-and-resource-validation-in-prebuilt-hosts) — **open, scope changed**: the index bounds scan and `RuntimeShader::new` / `RuntimeComputeShader::new` interface re-checks are gated on `cfg!(debug_assertions)` (`validate_pipeline_resources` stays unconditional), while the `RenderGraphValidate.roc` fallback does not exist today
 - **25.** [`GPURead::read_gpu` implementations each hand-roll their deserialization](#25-gpureadread_gpu-implementations-each-hand-roll-their-deserialization) — **open**: runtime codecs and generated decoders duplicate length checks, report inconsistent type names in errors, and omit error locations
 - **26.** [`transition_image_layout` takes arbitrary layout pairs and panics on unsupported ones](#26-transition_image_layout-takes-arbitrary-layout-pairs-and-panics-on-unsupported-ones) — **open**: replace the two layout parameters with an enum of the four supported transitions so unsupported transitions fail to compile
 
 ## 1. Vulkan objects leak when an init function fails partway
 
-> **Current status: Partially resolved.** `RuntimeShader` /
-> `RuntimeComputeShader` import validation, `validate_pipeline_resources`
-> (checking descriptor counts and per-frame uniform buffer sizes before any
-> Vulkan object is created), and vertex pulling retired the old `vertex_config`
-> and combined `create_mesh` repros, and pipeline, layout, hot-reload, and
+> **Current status: Partially resolved.** Debug-only `RuntimeShader::new` /
+> `RuntimeComputeShader::new` interface re-checks, unconditional
+> `validate_pipeline_resources` (checking descriptor counts and per-frame
+> uniform buffer sizes before any Vulkan object is created), and vertex pulling
+> retired the old `vertex_config` and combined `create_mesh` repros, and
+> pipeline, layout, hot-reload, and
 > bindless-heap creation are now guarded with `std::mem::DropGuard` (MSRV
 > 1.100) using disjoint field borrows (`let device = &self.device;`) and shared
 > teardown helpers (`destroy_pipeline_layout_objects`,
@@ -295,7 +296,9 @@ and calls `reflect_shared_module_types` directly.
 > `optional_flag` pattern a runtime `VKR_VALIDATION` switch can follow. Other
 > `cfg!(debug_assertions)` divergences still remain in release
 > (`Game::shader_hot_reload` default, `enable_egui`, shader-`println` device
-> features, and the setup checks in §24). In addition, full sweeps now run
+> features, and the dev-time checks in §24: `RuntimeShader::new` /
+> `RuntimeComputeShader::new` interface re-checks and
+> `index_buffer::validate_indices`). In addition, full sweeps now run
 > `gpu_readback`
 > ([`scripts/headless-sweep.sh:211-223`](../scripts/headless-sweep.sh#L211-L223)),
 > which spawns a nested dev `cargo run` whose fixture explicitly rejects release
@@ -1273,13 +1276,16 @@ direct-offset packing backed by layout tests.
 
 ## 24. Runtime flag for dev-time bounds and resource validation in prebuilt hosts
 
-> **Current status (`main` `a5c9fa3`, updated for runtime config and typed
-> shader witnesses): Still open, scope changed.** `validate_indices` already
-> implements the bounds scan
+> **Current status (`main` `a5c9fa3`, updated for runtime config and debug-only
+> shader interface re-checks): Still open, scope changed.** `validate_indices`
+> already implements the bounds scan
 > ([`index_buffer.rs:92-122`](../crates/renderer/src/renderer/index_buffer.rs#L92-L122)),
-> and shader-interface / pipeline-resource checks now run unconditionally via
-> `RuntimeShader` / `RuntimeComputeShader` and `validate_pipeline_resources`,
-> but `create_index_buffer` still hardcodes `cfg!(debug_assertions)` and
+> and `validate_pipeline_resources` runs unconditionally before Vulkan
+> allocation, but `create_index_buffer` still hardcodes
+> `cfg!(debug_assertions)` and `RuntimeShader::new` /
+> `RuntimeComputeShader::new`
+> ([`runtime.rs`](../crates/renderer/src/shaders/runtime.rs)) now also gate
+> their vertex entry-point and push-slot re-checks on `cfg!(debug_assertions)`.
 > `EnvConfig` lacks a runtime dev-validation switch for the prebuilt release
 > `roc-platform` host — though `EnvConfig`
 > ([`env_config.rs`](../crates/renderer/src/env_config.rs)) now establishes the
