@@ -603,6 +603,8 @@ dependencies = [
  "anyhow",
  "log",
  "mltrs",
+ "mltrs-render-graph",
+ "serde_json",
 ]
 
 [[package]]

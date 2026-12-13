@@ -14,8 +14,10 @@ path = "src/main.rs"
 
 [dependencies]
 mltrs = { path = "../crates/mltrs" }
+mltrs-render-graph = { path = "../crates/render-graph" }
 
 anyhow = "1.0.100"
+serde_json = "1.0.141"
 log = "0.4.27"
 
 [lints.rust]
