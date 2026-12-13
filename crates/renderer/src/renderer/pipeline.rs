@@ -124,8 +124,9 @@ pub struct PushBlock<P: PushConstantBlock>(PhantomData<P>);
 pub struct DynamicPush;
 
 /// The push constant interface a pipeline is built for: [`NoPush`],
-/// [`PushBlock<B>`], or [`DynamicPush`]. Sealed: `RuntimeShader::new` and
-/// `RuntimeComputeShader::new` check the shader against it once, at import.
+/// [`PushBlock<B>`], or [`DynamicPush`]. Sealed: generated shader bindings
+/// choose it from reflection, and in debug builds `RuntimeShader::new` and
+/// `RuntimeComputeShader::new` check the shader against it.
 pub trait PushSlot: sealed::Sealed {
     /// The push constant block size the shader must declare: `Some(None)`
     /// for no block, `Some(Some(bytes))` for exactly one block of `bytes`,

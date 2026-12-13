@@ -114,12 +114,17 @@ private, so a handle cannot be built or relabeled outside the renderer.
 Every pipeline config holds an `Arc`-backed shader witness from
 `shaders::runtime`: `RuntimeShader<K, P>` for graphics or
 `RuntimeComputeShader<P>` for compute.
+Hand-written runtime shaders are not supported: every shader comes from
+codegen, either a generated Rust `Shader::init()` or the Roc platform host, so
+both constructors are `#[doc(hidden)]`.
 `RuntimeShader::<K, P>::new(reflection_json, vertex_spv, fragment_spv)`
-validates the shader once at import, rejecting malformed JSON, invalid or
-misaligned SPIR-V, vertex struct parameters, an `SV_DrawIndex` mismatch with
-`K`, or a push constant range mismatch with `P`.
-`RuntimeComputeShader::<P>::new(reflection_json, compute_spv)` runs the JSON,
-SPIR-V, and push checks. Generated `Shader::init()` imports the shader once,
+always rejects malformed JSON and invalid or misaligned SPIR-V. In debug builds
+only, it also rejects vertex struct parameters, an `SV_DrawIndex` mismatch with
+`K`, or a push constant range mismatch with `P`; release builds trust codegen,
+which already decided `K` and `P` from reflection.
+`RuntimeComputeShader::<P>::new(reflection_json, compute_spv)` runs the JSON
+and SPIR-V checks, plus the push check in debug builds. Generated
+`Shader::init()` imports the shader once,
 and `pipeline_config()` clones it into `PipelineConfigBuilder<K, P>` or
 `ComputePipelineConfigBuilder<P>`, whose `build()` preserves `K` and `P` so a
 builder cannot relabel either parameter.

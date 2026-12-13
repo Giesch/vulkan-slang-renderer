@@ -1,6 +1,6 @@
 //! Negative control: `PushSlot` is sealed. A downstream crate cannot declare
 //! its own push slot, which would let it choose the push constant size that
-//! `RuntimeShader::new` checks against.
+//! generated bindings declare and debug builds of `RuntimeShader::new` check.
 
 use mltrs_renderer::renderer::pipeline::PushSlot;
 
