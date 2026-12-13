@@ -1,10 +1,13 @@
 //! Shaders imported from precompiled SPIR-V and reflection JSON. Generated
 //! shader bindings and plain-data hosts both build pipelines from these.
 //!
-//! [`RuntimeShader::new`] and [`RuntimeComputeShader::new`] check the shader
-//! interface against the draw-call kind and push slot once, at import. A
-//! pipeline config can only be built from one of these witnesses, so pipeline
-//! creation does not repeat the checks.
+//! Every shader comes from codegen: the Rust codegen templates' generated
+//! `Shader::init()` or the Roc platform host. Hand-written runtime shaders are
+//! not supported, so `RuntimeShader::new` and `RuntimeComputeShader::new`
+//! are hidden from the docs. They check the shader interface against the
+//! draw-call kind and push slot in debug builds only; release builds trust
+//! codegen. A pipeline config can only be built from one of these witnesses,
+//! so pipeline creation does not repeat the checks.
 
 use std::ffi::CString;
 use std::marker::PhantomData;
@@ -53,19 +56,25 @@ impl<K: GraphicsDrawCall, P: PushSlot> RuntimeShader<K, P> {
     /// reload is on, the renderer recompiles it from its `source_file_name` in
     /// the hot reload source dir.
     ///
-    /// Rejects malformed reflection JSON, invalid SPIR-V, vertex struct
-    /// parameters, an `SV_DrawIndex` mismatch with `K`, or a push constant
-    /// range mismatch with `P`.
+    /// For generated code only (the Rust codegen templates and the Roc
+    /// platform host), not hand-written shaders.
+    ///
+    /// Rejects malformed reflection JSON or invalid SPIR-V. Debug builds also
+    /// reject vertex struct parameters, an `SV_DrawIndex` mismatch with `K`,
+    /// or a push constant range mismatch with `P`; codegen already decided
+    /// these, so release builds skip the checks.
+    #[doc(hidden)]
     pub fn new(
         reflection_json: &str,
         vertex_spv: &[u8],
         fragment_spv: &[u8],
     ) -> anyhow::Result<Self> {
         let reflection: ReflectionJson = serde_json::from_str(reflection_json)?;
-        let shader_name = reflection.source_file_name.as_str();
 
-        validate_vertex_entry_point::<K>(&reflection)?;
-        validate_push_slot::<P>(shader_name, &reflection.pipeline_layout)?;
+        if cfg!(debug_assertions) {
+            validate_vertex_entry_point::<K>(&reflection)?;
+            validate_push_slot::<P>(&reflection.source_file_name, &reflection.pipeline_layout)?;
+        }
 
         let inner = GraphicsShaderInner {
             vertex_entry_point_name: entry_point_name(
@@ -110,18 +119,14 @@ fn validate_vertex_entry_point<K: GraphicsDrawCall>(
     anyhow::ensure!(
         declares_draw_index == K::DECLARES_DRAW_INDEX,
         "shader {shader_name} was imported as {}, but its vertex entry point '{}' {} \
-         SV_DrawIndex; use {} instead",
+         SV_DrawIndex; the generated shader bindings are stale; regenerate them \
+         (`mltrs shaders compile`)",
         std::any::type_name::<K>(),
         vertex_entry_point.entry_point_name,
         if declares_draw_index {
             "reads"
         } else {
             "does not read"
-        },
-        if declares_draw_index {
-            "RuntimeShader::<GraphicsIndirect, _>::new"
-        } else {
-            "RuntimeShader::<Graphics, _>::new"
         },
     );
 
@@ -150,7 +155,8 @@ fn validate_push_slot<P: PushSlot>(
     anyhow::ensure!(
         declared_bytes == expected_bytes,
         "shader {shader_name} was imported with push slot {}, which expects {}, but the \
-         shader declares {}",
+         shader declares {}; the generated shader bindings are stale; regenerate them \
+         (`mltrs shaders compile`)",
         std::any::type_name::<P>(),
         describe_push_bytes(expected_bytes),
         describe_push_bytes(declared_bytes),
@@ -234,12 +240,19 @@ impl<P: PushSlot> RuntimeComputeShader<P> {
     /// on, the renderer recompiles it from its `source_file_name` in the hot
     /// reload source dir.
     ///
-    /// Rejects malformed reflection JSON, invalid SPIR-V, or a push constant
-    /// range mismatch with `P`.
+    /// For generated code only (the Rust codegen templates and the Roc
+    /// platform host), not hand-written shaders.
+    ///
+    /// Rejects malformed reflection JSON or invalid SPIR-V. Debug builds also
+    /// reject a push constant range mismatch with `P`; codegen already decided
+    /// it, so release builds skip the check.
+    #[doc(hidden)]
     pub fn new(reflection_json: &str, compute_spv: &[u8]) -> anyhow::Result<Self> {
         let reflection: ComputeReflectionJson = serde_json::from_str(reflection_json)?;
 
-        validate_push_slot::<P>(&reflection.source_file_name, &reflection.pipeline_layout)?;
+        if cfg!(debug_assertions) {
+            validate_push_slot::<P>(&reflection.source_file_name, &reflection.pipeline_layout)?;
+        }
 
         let inner = ComputeShaderInner {
             compute_entry_point_name: entry_point_name(
@@ -519,23 +532,23 @@ mod tests {
         import::<GraphicsIndirect, NoPush>(&draw_index_reading()).unwrap();
     }
 
+    #[cfg(debug_assertions)]
     #[test]
     fn a_graphics_import_of_a_draw_index_shader_is_rejected() {
         let err = import_error::<Graphics, NoPush>(&draw_index_reading());
         assert!(err.contains("reads SV_DrawIndex"), "{err}");
-        assert!(
-            err.contains("RuntimeShader::<GraphicsIndirect, _>::new"),
-            "{err}"
-        );
+        assert!(err.contains("mltrs shaders compile"), "{err}");
     }
 
+    #[cfg(debug_assertions)]
     #[test]
     fn a_graphics_indirect_import_of_a_vertex_id_shader_is_rejected() {
         let err = import_error::<GraphicsIndirect, NoPush>(&vertex_pulling());
         assert!(err.contains("does not read SV_DrawIndex"), "{err}");
-        assert!(err.contains("RuntimeShader::<Graphics, _>::new"), "{err}");
+        assert!(err.contains("mltrs shaders compile"), "{err}");
     }
 
+    #[cfg(debug_assertions)]
     #[test]
     fn a_vertex_struct_input_is_rejected_for_either_kind() {
         let err = import_error::<Graphics, NoPush>(&vertex_struct_input());
@@ -547,6 +560,7 @@ mod tests {
         assert!(err.contains("vertex input structs"), "{err}");
     }
 
+    #[cfg(debug_assertions)]
     #[test]
     fn no_push_rejects_a_push_constant_shader() {
         let err = import_error::<Graphics, NoPush>(&eight_byte_push());
@@ -562,6 +576,7 @@ mod tests {
         import::<Graphics, PushBlock<EightBytePush>>(&eight_byte_push()).unwrap();
     }
 
+    #[cfg(debug_assertions)]
     #[test]
     fn push_block_rejects_a_shader_without_a_push_block() {
         let err = import_error::<Graphics, PushBlock<EightBytePush>>(&vertex_pulling());
@@ -572,6 +587,7 @@ mod tests {
         assert!(err.contains("declares no push constant block"), "{err}");
     }
 
+    #[cfg(debug_assertions)]
     #[test]
     fn push_block_rejects_a_wrong_size() {
         let err = import_error::<Graphics, PushBlock<SixteenBytePush>>(&eight_byte_push());
@@ -585,12 +601,27 @@ mod tests {
         );
     }
 
+    /// release builds trust codegen and skip the interface checks
+    #[cfg(not(debug_assertions))]
+    #[test]
+    fn release_builds_skip_the_interface_checks() {
+        import::<Graphics, NoPush>(&draw_index_reading()).unwrap();
+        import::<GraphicsIndirect, NoPush>(&vertex_pulling()).unwrap();
+        import::<Graphics, NoPush>(&vertex_struct_input()).unwrap();
+        import::<Graphics, PushBlock<SixteenBytePush>>(&eight_byte_push()).unwrap();
+
+        let module = spv_module();
+        RuntimeComputeShader::<PushBlock<SixteenBytePush>>::new(&compute_with_push(8), &module)
+            .unwrap();
+    }
+
     #[test]
     fn dynamic_push_accepts_either_push_interface() {
         import::<Graphics, DynamicPush>(&vertex_pulling()).unwrap();
         import::<Graphics, DynamicPush>(&eight_byte_push()).unwrap();
     }
 
+    #[cfg(debug_assertions)]
     #[test]
     fn a_second_push_constant_range_is_rejected_for_every_push_slot() {
         let mut reflection = eight_byte_push();
@@ -644,6 +675,7 @@ mod tests {
         assert!(RuntimeComputeShader::<NoPush>::new(REFLECTION, &spv_module()).is_err());
     }
 
+    #[cfg(debug_assertions)]
     #[test]
     fn runtime_compute_shader_checks_the_push_slot() {
         let err = compute_import_error::<NoPush>(&compute_with_push(8));
@@ -657,7 +689,10 @@ mod tests {
             err.contains("expects a push constant block of 16 bytes"),
             "{err}"
         );
+    }
 
+    #[test]
+    fn runtime_compute_shader_accepts_a_matching_push_slot() {
         let module = spv_module();
         RuntimeComputeShader::<PushBlock<EightBytePush>>::new(&compute_with_push(8), &module)
             .unwrap();

@@ -396,8 +396,9 @@ kind. Release builds still get zero validation coverage, however, and several
 `cfg!(debug_assertions)` divergences remain: `Game::shader_hot_reload` defaults
 to off in release, `enable_egui` in `Game::run` is off in release,
 shader-`println` device features in `create_logical_device` are off in release,
-and dev-time checks (`PipelineConfig::validate_shader_interface`,
-`index_buffer::validate_indices`) are disabled in release (see also
+and dev-time checks (the interface checks in `RuntimeShader::new` and
+`RuntimeComputeShader::new`, `index_buffer::validate_indices`) are disabled in
+release (see also
 [§24](#24-runtime-flag-for-dev-time-bounds-and-resource-validation-in-prebuilt-hosts)).
 
 **Why it's tolerable today.** Nothing ships from the main workspace; release
@@ -1575,9 +1576,9 @@ Commits `d7f27eb` and `df86dc9` removed the remaining fixed-function vertex
 input machinery (`validate_vertex_input`, `build_indexed_bytes`,
 `build_vertex_count`, `RuntimeShader::vertex_stride`, `NoVertex`, and
 `PipelineConfigBuilder`). Every graphics pipeline now has empty vertex input
-state, and in debug builds `PipelineConfig::validate_shader_interface`
-(`crates/renderer/src/renderer/pipeline.rs`) re-checks
-`EntryPoint::struct_parameter_names` before allocating.
+state, and in debug builds `RuntimeShader::new`
+(`crates/renderer/src/shaders/runtime.rs`) re-checks
+`EntryPoint::struct_parameter_names` when the shader is imported.
 
 ## 22. A scalar system-value field in a vertex struct panics reflection
 
@@ -1661,16 +1662,15 @@ direct-offset packing backed by layout tests.
 on `cfg!(debug_assertions)` — notably `Renderer::create_index_buffer` passing
 `cfg!(debug_assertions)` to `index_buffer::validate_indices` so debug builds
 scan that every index in `indices` is `< vertex_count` while release builds skip
-the scan, and `PipelineConfig::validate_shader_interface` running only under
-`#[cfg(debug_assertions)]` in `init_pipeline` and `create_picking_pipeline`. A
-Roc application, however, links against a prebuilt `roc-platform` host library
+the scan, and `RuntimeShader::new` and `RuntimeComputeShader::new` checking the
+shader interface only when `cfg!(debug_assertions)` is true. A Roc application,
+however, links against a prebuilt `roc-platform` host library
 (`platform/targets/x64glibc/libhost.a`, built with `cargo build --release` by
 `roc-platform/build.sh`) and cannot recompile the Rust host to toggle
-`debug_assertions`. Adjacent to
-[entry 5](#5-validation-and-fault-injection-cannot-run-in-release-builds), any
-check gated solely on `cfg!(debug_assertions)` in the Rust renderer is
-permanently off for Roc users unless also duplicated in Roc or controlled at
-runtime.
+`debug_assertions`. Adjacent to [entry
+5](#5-validation-and-fault-injection-cannot-run-in-release-builds), any check
+gated solely on `cfg!(debug_assertions)` in the Rust renderer is permanently off
+for Roc users unless also duplicated in Roc or controlled at runtime.
 
 **Why it's tolerable today.** `roc-platform` at HEAD only runs the hardcoded
 `BasicTriangle` game (`roc-platform/src/game.rs`) and does not yet expose
@@ -1684,9 +1684,9 @@ unified with entry 5's `VKR_VALIDATION` or a `VKR_DEV_CHECKS` flag, and/or
 exposed in `Game.Init` / `InitConfig`) that defaults to `cfg!(debug_assertions)`
 in Rust binaries and can be enabled at runtime when running against the prebuilt
 Roc platform host, threading it into `validate_indices` (and similar setup
-checks like `validate_shader_interface`). Alternatively or additionally, perform
-index-in-bounds checks in Roc validation once Roc-side render-graph validation
-exists.
+checks like those in `RuntimeShader::new`). Alternatively or additionally,
+perform index-in-bounds checks in Roc validation once Roc-side render-graph
+validation exists.
 
 **Done means.** Running a Roc app with dev validation enabled catches an
 out-of-bounds vertex index at index-buffer / graph setup time without
