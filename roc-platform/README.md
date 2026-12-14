@@ -138,6 +138,9 @@ just roc-platform roc-shaders basic-triangle # regenerate one example's Roc shad
 
 Each Roc example lives in `examples/<name>/`, with `main.roc`,
 `shaders/source/`, `shaders/compiled/`, and `Generated/ShaderAtlas.roc`.
+The root `just pre-commit` regenerates and stages each example's `Generated/`
+and `shaders/compiled/`, while `just check-generated` (run by the root
+`just test`) fails if those outputs are stale.
 `run` and `exe` accept the directory name (default `basic-triangle`); `exe`
 writes `examples/<name>/main`. `basic-triangle` draws an indexed triangle by
 vertex pulling. `creative-coding-sep-23` draws three triangles whose color
