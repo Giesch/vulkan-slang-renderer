@@ -5,7 +5,7 @@ and validation sweep; Roc codegen changes also need the explicit Roc gate.
 
 | check             | what it covers                                                       | command                 |
 | ----------------- | -------------------------------------------------------------------- | ----------------------- |
-| normal tests      | generated Rust/JSON and compiler-independent Roc codegen. No GPU/Roc. | `just test`             |
+| normal tests      | generated output freshness, generated Rust/JSON, and compiler-independent Roc codegen. No GPU/Roc. | `just test`             |
 | Roc codegen gate  | generated modules, imports, values, bytes, and formatting in real Roc | `just roc-codegen-test` |
 | validation sweep  | generated GPU readback and examples, checked for Vulkan validation output | `just sweep`         |
 
@@ -14,6 +14,23 @@ generated readback on Vulkan but does not replace the codegen suite. It starts
 `toon_link` in its default GameCube mode; it does not select Modern and is not
 Modern GPU or visual evidence. See [`toon_link.md`](toon_link.md) for the
 separate interactive coverage matrix.
+
+## Generated output freshness
+
+`just check-generated` regenerates every tree managed by `mltrs shaders compile`
+and fails if any file in those trees changes. Managed paths comprise each
+example's `shaders/compiled/`, `src/generated/`, and `src/generated.rs`; each
+Roc example's `shaders/compiled/` and `Generated/`; and, when the Roc platform
+host's `src/generated/` exists, its `src/generated/`, `src/generated.rs`, and
+`shaders/compiled/`. On failure, it lists the changed, added, and deleted files
+and leaves the regenerated output in place to commit. `just test` runs this
+check first, skipping it on Windows.
+
+The check compares against the working tree rather than `HEAD` by snapshotting
+the managed paths into a temporary git index before regenerating. Fresh
+uncommitted output therefore passes, edits outside those paths are ignored, and
+the real index is never touched. Only the generated Rust files are formatted,
+using `rustfmt` rather than `cargo fmt` so other files are not reformatted.
 
 ## Link local checks
 
@@ -53,11 +70,13 @@ arguments, one per line, and the recipe passes them to `just` unchanged. The
 script always names at least one recipe:
 
 - `_pre-commit-skip` alone, when no path needs a check.
-- Otherwise `_pre-commit-shaders` and `lint` first, then
-  `toon_link::verify-assets` when the Link asset gates are needed, then
-  `_roc-codegen-test-if-available`, then `test-crates` followed by every
-  selected package name. `test-crates` takes a variadic parameter, so it and
-  its packages are always last.
+- Otherwise `_pre-commit-shaders` and `lint` first; then
+  `toon_link::verify-assets` when the Link asset gates are needed; then
+  `_roc-codegen-test-if-available`; and finally, when any package is selected,
+  `test-crates` followed by every selected package name. `_pre-commit-shaders`
+  regenerates the Rust and Roc examples' shaders and stages only their
+  generated paths. `test-crates` takes a variadic parameter, so it and its
+  packages are always last.
 
 The script selects packages as follows:
 
@@ -71,10 +90,13 @@ The script selects packages as follows:
 - `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`, `justfile`, `scripts/`,
   `.cargo/`, and any path under `crates/` or `examples/` that no package
   directory owns select every package and the asset gates.
+- A path under `roc-platform/examples/` selects the always-run recipes and
+  the Roc gate, but no package, because those apps live outside the cargo
+  workspace.
 - An empty staged list (for example `git commit --amend` with nothing staged)
   selects every package.
 - `.md` and `.org` files, `.gitignore`, `.github/`, and any other path select
-  nothing.
+  nothing; this includes the rest of `roc-platform/`, which has its own CI.
 
 The script rejects a graph that lacks `toon_link`, `convert-link`, or `gx`,
 the packages that select the asset gates.
