@@ -603,7 +603,7 @@ impl ToonLinkModern {
             let matches_albedo_or_pupil = prepared
                 .materials
                 .iter()
-                .any(|m| m.albedo == i || m.pupil == Some(i));
+                .any(|material| material.albedo == i || material.pupil == Some(i));
             let needed = i == prepared.ramp || matches_albedo_or_pupil;
 
             if !needed {

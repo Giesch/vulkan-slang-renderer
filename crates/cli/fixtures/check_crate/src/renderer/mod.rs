@@ -36,9 +36,13 @@ pub struct PushBlock<P: self::gpu_write::PushConstantBlock>(PhantomData<P>);
 pub struct PipelineConfig<'a, K, P = NoPush>(PhantomData<(&'a (), K, P)>);
 
 pub trait DrawCall {}
+
 pub struct Graphics;
+
 impl DrawCall for Graphics {}
+
 pub struct GraphicsIndirect;
+
 impl DrawCall for GraphicsIndirect {}
 
 pub struct LayoutDescription;

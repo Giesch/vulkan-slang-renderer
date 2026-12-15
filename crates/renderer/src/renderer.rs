@@ -1376,7 +1376,8 @@ impl Renderer {
         picking_config.validate_shader_interface()?;
 
         // Lazily initialize picking resources on first use
-        if self.picking.is_none() {
+        let picking_uninitialized = self.picking.is_none();
+        if picking_uninitialized {
             self.picking = Some(PickingResources::init(
                 &self.allocator,
                 &self.device,
@@ -1423,7 +1424,7 @@ impl Renderer {
         let set_layouts: Vec<_> = picking_pipeline_layout
             .descriptor_set_layouts
             .iter()
-            .map(|t| t.0)
+            .map(|entry| entry.0)
             .collect();
         let descriptor_sets = create_descriptor_sets(
             &self.device,
@@ -1445,6 +1446,7 @@ impl Renderer {
         };
 
         let handle = self.pipelines.add_picking(renderer_pipeline);
+
         Ok(handle)
     }
 
@@ -1645,7 +1647,7 @@ impl Renderer {
         let set_layouts: Vec<_> = pipeline_layout
             .descriptor_set_layouts
             .iter()
-            .map(|t| t.0)
+            .map(|entry| entry.0)
             .collect();
         let descriptor_sets = create_descriptor_sets(
             &self.device,
@@ -2175,18 +2177,20 @@ impl Renderer {
 
             // vertex data is pulled through buffer addresses, so the only
             // fixed-function buffer a draw binds is its index buffer
-            if let Some(index_buffer) = draw_call.index_buffer()
-                && last_bound_index_buffer != Some(index_buffer)
-            {
-                unsafe {
-                    self.device.cmd_bind_index_buffer(
-                        command_buffer,
-                        index_buffer,
-                        0,
-                        vk::IndexType::UINT32,
-                    );
+            if let Some(index_buffer) = draw_call.index_buffer() {
+                let index_buffer_changed = last_bound_index_buffer != Some(index_buffer);
+                if index_buffer_changed {
+                    unsafe {
+                        self.device.cmd_bind_index_buffer(
+                            command_buffer,
+                            index_buffer,
+                            0,
+                            vk::IndexType::UINT32,
+                        );
+                    }
+
+                    last_bound_index_buffer = Some(index_buffer);
                 }
-                last_bound_index_buffer = Some(index_buffer);
             }
 
             let descriptor_sets = self.descriptor_sets_for_frame(*pipeline_index);
@@ -4312,7 +4316,7 @@ fn create_graphics_pipeline(
     // match the render pass instance: the depth format itself when it has a
     // stencil aspect (begin_rendering binds it then), UNDEFINED otherwise.
     let stencil_format = depth_format
-        .filter(|&f| has_stencil_component(f))
+        .filter(|&format| has_stencil_component(format))
         .unwrap_or(vk::Format::UNDEFINED);
     let color_attachment_formats = [color_format];
     let mut rendering_info = vk::PipelineRenderingCreateInfo::default()
@@ -6289,6 +6293,7 @@ impl<'f> FrameRenderer<'f> {
         gpu_update: impl FnOnce(&mut Gpu),
     ) -> Result<(), DrawError> {
         self.queue_draw_indexed(pipeline_handle, indices);
+
         self.submit_draws(gpu_update)
     }
 
@@ -6299,6 +6304,7 @@ impl<'f> FrameRenderer<'f> {
         gpu_update: impl FnOnce(&mut Gpu),
     ) -> Result<(), DrawError> {
         self.queue_draw_vertex_count(pipeline_handle, vertex_count);
+
         self.submit_draws(gpu_update)
     }
 
@@ -6328,6 +6334,7 @@ impl<'f> FrameRenderer<'f> {
             mouse_pixel,
         };
         self.queue_draw_vertex_count(main_pipeline, vertex_count);
+
         self.draw_frame(Some(picking_config), gpu_update)
     }
 

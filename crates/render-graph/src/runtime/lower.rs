@@ -429,7 +429,7 @@ impl LowerCtx {
             push.as_ref().map(|push| push.schema),
         );
         let call = match call {
-            LowerDrawCall::VertexCount(x) => DrawCall::VertexCount(x),
+            LowerDrawCall::VertexCount(count) => DrawCall::VertexCount(count),
             LowerDrawCall::WholeIndexed { indices } => DrawCall::WholeIndexed {
                 indices: self.index_buffer(indices),
             },

@@ -369,7 +369,14 @@ impl Game for MultiMesh {
         let textures = create_textures(renderer)?;
 
         let specs = pipeline_specs();
-        assert_eq!(specs.len(), DRAWS.iter().map(|(_, p)| p + 1).max().unwrap());
+        assert_eq!(
+            specs.len(),
+            DRAWS
+                .iter()
+                .map(|(_, pipeline)| pipeline + 1)
+                .max()
+                .unwrap()
+        );
 
         let mut pairs = vec![];
         for spec in &specs {

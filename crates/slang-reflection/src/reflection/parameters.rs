@@ -90,7 +90,7 @@ pub fn reflect_entry_points(
                     EntryPointParameter::Scalar(scalar_param)
                 }
 
-                k => todo!("type kind reflection not implemented: {k:?}"),
+                kind => todo!("type kind reflection not implemented: {kind:?}"),
             };
 
             params.push(entry_point_param_json);
@@ -119,7 +119,7 @@ pub fn reflect_entry_points(
 
     let (vertex_entry_point, fragment_entry_point) =
         match (vertex_entry_point, fragment_entry_point) {
-            (Some(v), Some(f)) => (v, f),
+            (Some(vertex), Some(fragment)) => (vertex, fragment),
             _ => anyhow::bail!("failed to load vertex and fragment entry points"),
         };
 

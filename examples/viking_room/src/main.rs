@@ -65,11 +65,11 @@ impl VikingRoom {
 
             let tex_coord = {
                 let offset = i * 2;
-                let u = mesh.texcoords[offset];
+                let tex_u = mesh.texcoords[offset];
                 // in obj, 0 is the bottom, in vulkan, 0 is the top
                 // (for texture coordinates)
-                let v = 1.0 - mesh.texcoords[offset + 1];
-                Vec2::new(u, v)
+                let tex_v = 1.0 - mesh.texcoords[offset + 1];
+                Vec2::new(tex_u, tex_v)
             };
 
             let vertex = Vertex {

@@ -146,7 +146,8 @@ pub fn write_precompiled_shaders(config: Config) -> anyhow::Result<()> {
         }
     }
 
-    if config.compiled_shaders_dir.exists() {
+    let compiled_dir_exists = config.compiled_shaders_dir.exists();
+    if compiled_dir_exists {
         std::fs::remove_dir_all(&config.compiled_shaders_dir)?;
     }
     std::fs::create_dir_all(&config.compiled_shaders_dir)?;
@@ -159,11 +160,11 @@ pub fn write_precompiled_shaders(config: Config) -> anyhow::Result<()> {
 
         let all_shader_defs: Vec<(String, GeneratedTypeDefs)> = graphics_data
             .iter()
-            .map(|d| (d.shader_name.clone(), d.defs.clone()))
+            .map(|data| (data.shader_name.clone(), data.defs.clone()))
             .chain(
                 compute_data
                     .iter()
-                    .map(|d| (d.shader_name.clone(), d.defs.clone())),
+                    .map(|data| (data.shader_name.clone(), data.defs.clone())),
             )
             .collect();
 
@@ -258,7 +259,8 @@ pub fn write_precompiled_shaders(config: Config) -> anyhow::Result<()> {
         let shader_atlas_dir = config
             .rust_source_dir
             .join(relative_path(["generated", "shader_atlas"]));
-        if shader_atlas_dir.exists() {
+        let atlas_dir_exists = shader_atlas_dir.exists();
+        if atlas_dir_exists {
             std::fs::remove_dir_all(&shader_atlas_dir)?;
         }
 
@@ -359,7 +361,8 @@ fn collect_graphics_shader_data(
 
     // reflection rejects varying struct inputs on the vertex entry point, so
     // the only vertex-stage fact codegen needs is whether it reads SV_DrawIndex
-    let draw_kind = if reflection_json.vertex_entry_point.declares_draw_index() {
+    let declares_draw_index = reflection_json.vertex_entry_point.declares_draw_index();
+    let draw_kind = if declares_draw_index {
         GraphicsDrawKind::GraphicsIndirect
     } else {
         GraphicsDrawKind::Graphics
@@ -483,6 +486,7 @@ fn render_graphics_shader_file(
     .unwrap();
 
     let file_name = data.source_file_name.replace(SHADER_FILE_SUFFIX, ".rs");
+
     Ok(GeneratedFile {
         relative_path: relative_path(["generated", "shader_atlas", &file_name]),
         content,
@@ -789,6 +793,7 @@ fn render_compute_shader_file(
     .unwrap();
 
     let file_name = format!("{module_name}.rs");
+
     Ok(GeneratedFile {
         relative_path: relative_path(["generated", "shader_atlas", &file_name]),
         content,
@@ -998,7 +1003,9 @@ fn gather_struct_defs(
                 (ScalarType::Float32, 2) => GlamType::Vec2,
                 (ScalarType::Uint32, 4) => GlamType::UVec4,
                 (ScalarType::Int32, 4) => GlamType::IVec4,
-                (t, c) => panic!("vector not supported: type: {t:?}, count: {c}"),
+                (scalar_type, count) => {
+                    panic!("vector not supported: type: {scalar_type:?}, count: {count}")
+                }
             };
 
             Some(GeneratedStructFieldDefinition::new(
@@ -1071,10 +1078,10 @@ fn gather_struct_defs(
                 (ScalarType::Uint32, 4, 4) => {
                     GeneratedType::array(GeneratedType::Glam(GlamType::UVec4), 4)
                 }
-                (s, r, c) => {
+                (scalar_type, rows, cols) => {
                     panic!(
                         "matrix field '{}' not supported in parameter blocks: \
-                        scalar_type: {s:?}, rows: {r}, cols: {c}; \
+                        scalar_type: {scalar_type:?}, rows: {rows}, cols: {cols}; \
                         use float4x4/int4x4/uint4x4, or padded rows",
                         matrix.field_name,
                     )
@@ -1316,7 +1323,8 @@ impl GeneratedStructDefinition {
                 } else {
                     let offset = field.offset.expect("readable field has reflected offset");
                     let end = offset + field.size.expect("readable field has reflected size");
-                    if field.field_type == GeneratedType::Glam(GlamType::Vec3) {
+                    let is_vec3 = field.field_type == GeneratedType::Glam(GlamType::Vec3);
+                    if is_vec3 {
                         format!(
                             "{name}: glam::Vec3::from_array(<[f32; 3] as GPURead>::read_gpu(&bytes[{offset}..{end}])?),"
                         )
@@ -1536,7 +1544,8 @@ fn graph_split_def(
     }
 
     for suffix in ["Input", "Bindings", "Data"] {
-        if binding_fields.is_empty() && suffix != "Input" {
+        let omit_non_input = binding_fields.is_empty() && suffix != "Input";
+        if omit_non_input {
             continue;
         }
 
@@ -1603,7 +1612,8 @@ fn graph_type_names(defs: &GeneratedTypeDefs) -> BTreeSet<String> {
 /// arrays and the `resource_bearing` structs.
 fn nests_graph_resource(field_type: &GeneratedType, resource_bearing: &BTreeSet<String>) -> bool {
     let element = field_type.innermost_element();
-    if element.is_graph_resource() {
+    let is_resource = element.is_graph_resource();
+    if is_resource {
         return true;
     }
 
@@ -1628,7 +1638,8 @@ fn resource_bearing_types(defs: &[GeneratedStructDefinition]) -> BTreeSet<String
             }
         }
 
-        if result.len() == before {
+        let unchanged = result.len() == before;
+        if unchanged {
             return result;
         }
     }
@@ -1932,7 +1943,8 @@ fn field_is_readable(
     struct_size: usize,
     readable_named: &HashSet<String>,
 ) -> bool {
-    if field.is_padding() {
+    let is_padding = field.is_padding();
+    if is_padding {
         return true;
     }
 

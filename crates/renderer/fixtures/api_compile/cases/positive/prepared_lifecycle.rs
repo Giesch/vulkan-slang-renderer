@@ -35,6 +35,7 @@ fn logical_construction(
     render_params: &UniformBufferHandle<RenderParams>,
 ) -> RenderGraph<Graph> {
     let slots = GpuUpdatedSlot::from(particles);
+
     RenderGraph::new(
         ResourcePlanner::new(),
         (

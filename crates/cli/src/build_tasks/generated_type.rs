@@ -20,8 +20,8 @@ impl TypeId {
 }
 
 impl fmt::Display for TypeId {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(&self.0)
     }
 }
 
@@ -173,15 +173,15 @@ impl GeneratedType {
 }
 
 impl fmt::Display for GeneratedType {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Scalar(scalar) => f.write_str(match scalar {
+            Self::Scalar(scalar) => formatter.write_str(match scalar {
                 Scalar::F32 => "f32",
                 Scalar::I32 => "i32",
                 Scalar::U32 => "u32",
                 Scalar::U64 => "u64",
             }),
-            Self::Glam(glam_type) => f.write_str(match glam_type {
+            Self::Glam(glam_type) => formatter.write_str(match glam_type {
                 GlamType::Vec2 => "glam::Vec2",
                 GlamType::Vec3 => "glam::Vec3",
                 GlamType::Vec4 => "glam::Vec4",
@@ -189,8 +189,8 @@ impl fmt::Display for GeneratedType {
                 GlamType::UVec4 => "glam::UVec4",
                 GlamType::Mat4 => "glam::Mat4",
             }),
-            Self::Named(id) => write!(f, "{id}"),
-            Self::Array { element, length } => write!(f, "[{element}; {length}]"),
+            Self::Named(id) => write!(formatter, "{id}"),
+            Self::Array { element, length } => write!(formatter, "[{element}; {length}]"),
             Self::Address { access, pointee } => {
                 let wrapper = match access {
                     PointerAccess::ReadWrite => "Addr",
@@ -198,7 +198,7 @@ impl fmt::Display for GeneratedType {
                     PointerAccess::Immutable => "ImmutableAddr",
                 };
 
-                write!(f, "{wrapper}<{pointee}>")
+                write!(formatter, "{wrapper}<{pointee}>")
             }
             Self::BindlessHandle(shape) => {
                 let marker = match shape {
@@ -206,9 +206,9 @@ impl fmt::Display for GeneratedType {
                     DescriptorHandleShape::RwTexture2D => "RwTexture2D",
                 };
 
-                write!(f, "BindlessHandle<{marker}>")
+                write!(formatter, "BindlessHandle<{marker}>")
             }
-            Self::BytePadding(length) => write!(f, "[u8; {length}]"),
+            Self::BytePadding(length) => write!(formatter, "[u8; {length}]"),
         }
     }
 }

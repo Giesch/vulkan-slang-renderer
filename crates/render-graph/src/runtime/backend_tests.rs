@@ -159,12 +159,14 @@ impl FrameBackend for Frame<'_> {
         batch.visit_writes(|uniform, index, bytes| {
             event(&format!("write:{uniform}:{index}:{}", bytes.len()))
         });
+
         for (pipeline, groups, push) in batch.dispatches() {
             event(&format!(
                 "compute:{pipeline}:{groups:?}:{}",
-                push.as_ref().map_or(0, |p| p.as_slice().len())
+                push.as_ref().map_or(0, |push| push.as_slice().len())
             ));
         }
+
         for draw in batch.draws() {
             let call = match draw.draw_call() {
                 DrawCallConfig::VertexCount(count) => format!("vertex:{count}"),
@@ -191,6 +193,7 @@ impl FrameBackend for Frame<'_> {
                 draw.push_constants().map(|push| push.as_slice())
             ));
         }
+
         if let Some(picking) = batch.picking() {
             event(&format!(
                 "picking:{}:{:?}",
@@ -198,6 +201,7 @@ impl FrameBackend for Frame<'_> {
                 picking.position()
             ));
         }
+
         event("submit");
         anyhow::ensure!(self.0.fail != Some(FailPoint::Submit), "submit failed");
         on_submitted();

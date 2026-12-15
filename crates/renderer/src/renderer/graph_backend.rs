@@ -103,11 +103,13 @@ impl mltrs_render_graph::backend::FrameBackend for super::FrameRenderer<'_> {
             let src = value.as_slice();
             let mut bytes = [0; 128];
             bytes[..src.len()].copy_from_slice(src);
+
             super::PushConstantBytes {
                 bytes,
                 len: src.len() as u32,
             }
         }
+
         // Validate every destination before queueing work or entering the infallible
         // post-wait callback. Slot IDs/types/capacities are untrusted public inputs.
         let writes = validate_uploads(&batch, |uniform, index| {
@@ -125,6 +127,7 @@ impl mltrs_render_graph::backend::FrameBackend for super::FrameRenderer<'_> {
                 constants.as_ref().map(push),
             );
         }
+
         for draw in batch.draws() {
             let index_buffer = |index: usize| {
                 self.renderer
@@ -175,6 +178,7 @@ impl mltrs_render_graph::backend::FrameBackend for super::FrameRenderer<'_> {
                             .max_draw_indirect_count,
                     )
                     .map_err(super::DrawError::DrawError)?;
+
                     super::DrawCallConfig::IndexedIndirect {
                         index_buffer,
                         args_buffer: buffer,
@@ -189,14 +193,16 @@ impl mltrs_render_graph::backend::FrameBackend for super::FrameRenderer<'_> {
                 push_constants: draw.push_constants().map(push),
             });
         }
+
         let picking = batch.picking().map(|pick| super::PickingDrawConfig {
             picking_handle: PickingPipelineHandle {
                 index: GraphicsPipelineIndex::from_raw(pick.pipeline_index()),
             },
             mouse_pixel: pick
                 .position()
-                .map(|v| (v * self.renderer.render_scale) as u32),
+                .map(|coord| (coord * self.renderer.render_scale) as u32),
         });
+
         self.draw_frame_with_submission(
             picking,
             |_gpu| {

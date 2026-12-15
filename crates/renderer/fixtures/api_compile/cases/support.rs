@@ -49,6 +49,7 @@ impl GraphShaderParams for Params {
         Self
     }
 }
+
 pub fn node<I: IndexedIndirectArgs>() -> IndirectDrawNode<Params, (), I> {
     draw_indexed_indirect(
         GraphicsIndirectPipelineKey::<NoPush>::new(0),

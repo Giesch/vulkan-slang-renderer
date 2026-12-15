@@ -69,6 +69,7 @@ macro_rules! renderer_pipeline_adapters {
         }
     )+};
 }
+
 renderer_pipeline_adapters! {
     (Compute, ComputePipelineKey),
     (Graphics, GraphicsPipelineKey),
