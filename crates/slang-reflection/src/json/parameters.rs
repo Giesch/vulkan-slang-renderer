@@ -104,9 +104,9 @@ pub enum StructField {
 }
 
 impl EntryPoint {
-    /// Whether this entry point reads `SV_DrawIndex`. A vertex entry point that
-    /// does is drawn with indexed-indirect draws, and one that does not is
-    /// drawn with direct draws. Slang reflects the semantic name upper-cased.
+    /// Whether this entry point reads `SV_DrawIndex`.
+    /// If a vertex entry point does, it's considered to be using
+    /// indexed-indirect draws instead of direct draw calls.
     pub fn declares_draw_index(&self) -> bool {
         self.parameters.iter().any(|parameter| {
             matches!(
@@ -117,9 +117,9 @@ impl EntryPoint {
         })
     }
 
-    /// The names of this entry point's varying struct parameters. A vertex
-    /// entry point must have none: vertex data is pulled through buffer
-    /// device addresses indexed by `SV_VertexID`.
+    /// The names of this entry point's varying struct parameters.
+    /// A vertex entry point must have none. Vertex shaders are expected to use
+    /// vertex pulling via `SV_VertexID` to acess vertex attributes instead.
     pub fn struct_parameter_names(&self) -> Vec<&str> {
         self.parameters
             .iter()
