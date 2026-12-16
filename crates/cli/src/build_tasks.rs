@@ -146,8 +146,7 @@ pub fn write_precompiled_shaders(config: Config) -> anyhow::Result<()> {
         }
     }
 
-    let compiled_dir_exists = config.compiled_shaders_dir.exists();
-    if compiled_dir_exists {
+    if config.compiled_shaders_dir.exists() {
         std::fs::remove_dir_all(&config.compiled_shaders_dir)?;
     }
     std::fs::create_dir_all(&config.compiled_shaders_dir)?;
@@ -259,8 +258,7 @@ pub fn write_precompiled_shaders(config: Config) -> anyhow::Result<()> {
         let shader_atlas_dir = config
             .rust_source_dir
             .join(relative_path(["generated", "shader_atlas"]));
-        let atlas_dir_exists = shader_atlas_dir.exists();
-        if atlas_dir_exists {
+        if shader_atlas_dir.exists() {
             std::fs::remove_dir_all(&shader_atlas_dir)?;
         }
 
@@ -361,8 +359,7 @@ fn collect_graphics_shader_data(
 
     // reflection rejects varying struct inputs on the vertex entry point, so
     // the only vertex-stage fact codegen needs is whether it reads SV_DrawIndex
-    let declares_draw_index = reflection_json.vertex_entry_point.declares_draw_index();
-    let draw_kind = if declares_draw_index {
+    let draw_kind = if reflection_json.vertex_entry_point.declares_draw_index() {
         GraphicsDrawKind::GraphicsIndirect
     } else {
         GraphicsDrawKind::Graphics
@@ -1612,8 +1609,7 @@ fn graph_type_names(defs: &GeneratedTypeDefs) -> BTreeSet<String> {
 /// arrays and the `resource_bearing` structs.
 fn nests_graph_resource(field_type: &GeneratedType, resource_bearing: &BTreeSet<String>) -> bool {
     let element = field_type.innermost_element();
-    let is_resource = element.is_graph_resource();
-    if is_resource {
+    if element.is_graph_resource() {
         return true;
     }
 
@@ -1943,8 +1939,7 @@ fn field_is_readable(
     struct_size: usize,
     readable_named: &HashSet<String>,
 ) -> bool {
-    let is_padding = field.is_padding();
-    if is_padding {
+    if field.is_padding() {
         return true;
     }
 
