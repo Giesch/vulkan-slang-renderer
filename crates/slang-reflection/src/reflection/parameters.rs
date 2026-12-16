@@ -235,7 +235,7 @@ fn reflect_global_parameters(
 }
 
 /// An entry point parameter may only be a varying or a system value. Anything
-/// else is a binding that codegen never sees: it reads only global parameters
+/// else is a binding that codegen can't see; it reads only global parameters
 /// for `Resources`. Slang has two routes here, both silent:
 ///
 /// - a `uniform` parameter becomes an implicit push constant range
@@ -259,17 +259,16 @@ fn reject_non_varying_entry_point_parameter(
             slang::ParameterCategory::Uniform | slang::ParameterCategory::PushConstantBuffer => {
                 anyhow::bail!(
                     "entry point parameter '{parameter_name}' on '{entry_point_name}': a uniform \
-                    entry point parameter is promoted to an implicit push constant range that no \
-                    generated code writes; declare a [[vk::push_constant]] ConstantBuffer<T> \
-                    global instead"
+                    entry point parameter is converted to an implicit push constant ignored by \
+                    generated code; use a single [[vk::push_constant]] ConstantBuffer<T> global \
+                    instead"
                 )
             }
 
             other => anyhow::bail!(
                 "entry point parameter '{parameter_name}' on '{entry_point_name}': a parameter \
-                bound as {other:?} is a descriptor that nothing binds, and it takes a descriptor \
-                set of its own — which shifts the set index of every ParameterBlock after it; \
-                declare it in a ParameterBlock<T> global instead"
+                in category {other:?} is left unbound and breaks other bindings; add it to a \
+                global ParameterBlock<T> instead"
             ),
         }
     }
@@ -693,9 +692,10 @@ fn reflect_handle_field(
         );
     };
 
-    // A handle in a varying-input position reflects as VaryingInput, and there
-    // is no varying format for a descriptor index. Rejecting here rather than in the
-    // Vector arm is also what keeps the guard above ungated on the binding.
+    // A handle in a varying-input position reflects as VaryingInput, which
+    // occupies no bytes, so it has no field in the generated struct. Rejecting
+    // here rather than in the Vector arm is also what keeps the guard above
+    // ungated on the binding.
     let Some(binding) = binding.filter(Binding::occupies_bytes) else {
         anyhow::bail!(
             "handle field '{field_name}': texture handles are only supported in \

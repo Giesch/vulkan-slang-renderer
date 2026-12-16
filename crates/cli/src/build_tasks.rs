@@ -4527,7 +4527,7 @@ float4 fragMain(uniform Tint tint) : SV_Target {
         let message = reflect_rejected_shader("frag_uniform", source);
         assert!(
             message.contains("entry point parameter 'tint' on 'fragMain'")
-                && message.contains("implicit push constant range"),
+                && message.contains("implicit push constant ignored"),
             "unexpected error message: {message}"
         );
         assert!(
@@ -4640,7 +4640,7 @@ float4 fragMain() : SV_Target {
         let message = reflect_rejected_shader("vert_uniform", source);
         assert!(
             message.contains("entry point parameter 's' on 'vertMain'")
-                && message.contains("implicit push constant range"),
+                && message.contains("implicit push constant ignored"),
             "unexpected error message: {message}"
         );
     }
@@ -4674,7 +4674,7 @@ void computeMain(uint3 dispatchThreadID : SV_DispatchThreadID, uniform DrawConst
         let message = reflect_rejected_compute_shader("compute_uniform", source);
         assert!(
             message.contains("entry point parameter 'draw' on 'computeMain'")
-                && message.contains("implicit push constant range"),
+                && message.contains("implicit push constant ignored"),
             "unexpected error message: {message}"
         );
     }
@@ -4712,7 +4712,7 @@ void computeMain(uint3 tid : SV_DispatchThreadID, uniform Texture2D<float4> tex)
         let message = reflect_rejected_compute_shader("compute_descriptor", source);
         assert!(
             message.contains("entry point parameter 'tex' on 'computeMain'")
-                && message.contains("descriptor that nothing binds"),
+                && message.contains("is left unbound"),
             "unexpected error message: {message}"
         );
     }
@@ -4745,11 +4745,11 @@ float4 fragMain() : SV_Target {
         let message = reflect_rejected_shader("vert_descriptor", source);
         assert!(
             message.contains("entry point parameter 'th' on 'vertMain'")
-                && message.contains("descriptor that nothing binds"),
+                && message.contains("is left unbound"),
             "unexpected error message: {message}"
         );
         assert!(
-            message.contains("ParameterBlock<T> global"),
+            message.contains("global ParameterBlock<T>"),
             "the message must point at the alternative: {message}"
         );
     }
