@@ -1376,8 +1376,7 @@ impl Renderer {
         picking_config.validate_shader_interface()?;
 
         // Lazily initialize picking resources on first use
-        let picking_uninitialized = self.picking.is_none();
-        if picking_uninitialized {
+        if self.picking.is_none() {
             self.picking = Some(PickingResources::init(
                 &self.allocator,
                 &self.device,
