@@ -1042,7 +1042,7 @@ pub fn draw_indexed<S: GraphShaderParams, P: GraphPipelinePush>(
     DrawNode {
         pipeline_index: pipeline.into().index(),
         uniform: params_buffer.into(),
-        call: LowerDrawCall::WholeIndexed {
+        call: LowerDrawCall::IndexFullRange {
             indices: indices.into(),
         },
         bindings,
@@ -1574,7 +1574,7 @@ impl PlanCtx<'_> {
     fn draw_call(&self, call: LowerDrawCall) -> anyhow::Result<DrawCallConfig> {
         let draw_call = match call {
             LowerDrawCall::VertexCount(vertex_count) => DrawCallConfig::VertexCount(vertex_count),
-            LowerDrawCall::WholeIndexed { indices } => DrawCallConfig::Indexed {
+            LowerDrawCall::IndexFullRange { indices } => DrawCallConfig::Indexed {
                 index_buffer: indices.index,
                 first_index: 0,
                 index_count: self.renderer.index_count(indices.index),

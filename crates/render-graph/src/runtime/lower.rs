@@ -32,7 +32,7 @@ pub struct PushInput {
 #[derive(Clone, Copy)]
 pub(crate) enum LowerDrawCall {
     VertexCount(u32),
-    WholeIndexed {
+    IndexFullRange {
         indices: IndexBufferSlot,
     },
     IndexRange {
@@ -430,7 +430,7 @@ impl LowerCtx {
         );
         let call = match call {
             LowerDrawCall::VertexCount(count) => DrawCall::VertexCount(count),
-            LowerDrawCall::WholeIndexed { indices } => DrawCall::WholeIndexed {
+            LowerDrawCall::IndexFullRange { indices } => DrawCall::IndexFullRange {
                 indices: self.index_buffer(indices),
             },
             LowerDrawCall::IndexRange {
@@ -1030,7 +1030,7 @@ mod tests {
         cx.draw(0, LowerDrawCall::VertexCount(3), uni(0, vec![]), None);
         cx.draw(
             1,
-            LowerDrawCall::WholeIndexed {
+            LowerDrawCall::IndexFullRange {
                 indices: IndexBufferSlot::from_backend(0, 3),
             },
             uni(1, vec![]),
@@ -1093,7 +1093,7 @@ mod tests {
         cx.draw(0, LowerDrawCall::VertexCount(6), uni(0, vec![]), None);
         cx.draw(
             1,
-            LowerDrawCall::WholeIndexed { indices },
+            LowerDrawCall::IndexFullRange { indices },
             uni(1, vec![]),
             None,
         );
@@ -1127,7 +1127,7 @@ mod tests {
             panic!("expected one raster pass")
         };
         assert!(matches!(raster.draws[0].call, DrawCall::VertexCount(6)));
-        let DrawCall::WholeIndexed { indices: whole } = raster.draws[1].call else {
+        let DrawCall::IndexFullRange { indices: whole } = raster.draws[1].call else {
             panic!("expected a whole indexed draw")
         };
         assert!(matches!(

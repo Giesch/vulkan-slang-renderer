@@ -256,7 +256,7 @@ pub(crate) struct DrawDesc {
 #[derive(Debug, Clone)]
 pub(crate) enum DrawCall {
     VertexCount(u32),
-    WholeIndexed {
+    IndexFullRange {
         indices: BufferId,
     },
     IndexRange {
@@ -276,7 +276,7 @@ impl DrawCall {
     pub(crate) fn index_buffer(&self) -> Option<BufferId> {
         match self {
             Self::VertexCount(_) => None,
-            Self::WholeIndexed { indices }
+            Self::IndexFullRange { indices }
             | Self::IndexRange { indices, .. }
             | Self::IndexedIndirect { indices, .. } => Some(*indices),
         }

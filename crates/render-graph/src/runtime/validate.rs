@@ -1462,7 +1462,7 @@ mod tests {
         let mut builder = DescBuilder::new(0);
         let storage = builder.buffer_decl(BufferKind::Storage, Some(4));
         let mut draw = builder.draw("draw0", &[]);
-        draw.call = DrawCall::WholeIndexed {
+        draw.call = DrawCall::IndexFullRange {
             indices: BufferId(storage),
         };
         builder.leaf_raster(raster("main", vec![draw]));

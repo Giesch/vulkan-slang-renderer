@@ -18,7 +18,7 @@ use super::{
 /// record is checked against the backend at the type level.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DynDrawCall {
-    WholeIndexed {
+    IndexFullRange {
         indices: IndexBufferSlot,
     },
     IndexRange {
@@ -57,7 +57,7 @@ impl DynDrawNode {
             pipeline.into().index(),
             uniform.into().index,
             gpu_size,
-            LowerDrawCall::WholeIndexed {
+            LowerDrawCall::IndexFullRange {
                 indices: indices.into(),
             },
         )
@@ -116,7 +116,7 @@ impl DynDrawNode {
 
     pub fn call(&self) -> DynDrawCall {
         match self.call {
-            LowerDrawCall::WholeIndexed { indices } => DynDrawCall::WholeIndexed { indices },
+            LowerDrawCall::IndexFullRange { indices } => DynDrawCall::IndexFullRange { indices },
             LowerDrawCall::IndexRange {
                 indices,
                 first_index,
@@ -203,7 +203,10 @@ mod tests {
         ];
         let graph = RenderGraph::new(ResourcePlanner::new(), nodes).unwrap();
         assert_eq!(graph.uniform_slots, vec![7, 8]);
-        assert_eq!(graph.nodes[0].call(), DynDrawCall::WholeIndexed { indices });
+        assert_eq!(
+            graph.nodes[0].call(),
+            DynDrawCall::IndexFullRange { indices }
+        );
         assert_eq!(graph.nodes[1].call(), DynDrawCall::VertexCount(3));
     }
 
