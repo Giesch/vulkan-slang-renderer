@@ -37,9 +37,8 @@ struct Material {
 - Reflection detects handle declarations, and the renderer binds the heap
   for those pipelines. No app code binds anything.
 - Reflection accepts two handle shapes: `Sampler2D` at binding 1 and
-  `RWTexture2D` at binding 3. Each shape matches a heap binding the
-  renderer declares. Reflection rejects other handle shapes and handle
-  arrays.
+  `RWTexture2D` at binding 3. Each shape matches a heap binding declared by
+  the renderer. Reflection rejects other handle shapes and handle arrays.
 - One storage-image heap array serves every element type. Slang emits one
   image type per access class, and the format is not part of that type. So
   `RWTexture2D<float>` and `RWTexture2D<float4>` share the one binding.

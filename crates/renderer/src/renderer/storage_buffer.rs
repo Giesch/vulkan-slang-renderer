@@ -6,7 +6,7 @@ use ash::vk;
 use super::MAX_FRAMES_IN_FLIGHT;
 use super::addr::ImmutableAddr;
 
-/// A storage buffer the CPU can update during frame execution.
+/// A storage buffer that the CPU can update during frame execution.
 ///
 /// Shader access is read-write; the name describes CPU update access, not memory placement.
 #[derive(Debug)]
@@ -81,7 +81,7 @@ impl<T> SingletonBufferHandle<T> {
     }
 }
 
-/// A read-write storage buffer the CPU writes only at setup, never from `gpu_update`
+/// A read-write storage buffer that the CPU writes only at setup, never from `gpu_update`
 ///
 /// During the frame loop only the GPU touches it, reading and writing via
 /// `Addr`/`ReadAddr`. That is what lets it mint a `Gpu::previous_addr` history
@@ -91,7 +91,7 @@ impl<T> SingletonBufferHandle<T> {
 ///
 /// The write-after-read on the slot being reused — frame N's compute reads
 /// slot s via `previous_addr` while frame N+1's compute writes it — is the one
-/// hazard the frame_timeline wait does not cover. It is ordered by the barrier
+/// hazard not covered by the frame_timeline wait. It is ordered by the barrier
 /// at the top of every command buffer instead; see `record_command_buffer`.
 ///
 /// Initialize with `Renderer::write_gpu_updated_all_frames`.

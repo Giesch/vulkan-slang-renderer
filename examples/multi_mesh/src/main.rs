@@ -15,9 +15,9 @@
 //!
 //! NOTE the order of `DRAWS` is semantically load-bearing now, not incidental:
 //! the translucent panel must be queued after its backdrop, and the
-//! depth-write-off panel before the panel it fails to occlude. Reordering them
-//! silently destroys what they test. That is the same two-pass rule (opaque
-//! before translucent) the Link example will follow.
+//! depth-write-off panel before the panel that it fails to occlude. Reordering
+//! them silently destroys what they test. That is the same two-pass rule
+//! (opaque before translucent) that the Link example will follow.
 
 mod generated;
 
@@ -93,8 +93,8 @@ const P_GRAY_UNORM: usize = 16;
 /// Panels are positioned in *view* space rather than world space, so the
 /// layout is immune to the camera's orbit, its downward tilt and the window's
 /// aspect ratio — and, sitting nearer than any shape, no panel is ever
-/// occluded. A panel you can only read for part of an orbit is a panel you
-/// cannot check.
+/// occluded. A panel that you can only read for part of an orbit is a panel
+/// that you cannot check.
 ///
 /// `pos` and `half` are both in units of the viewport's half-height, y up, so
 /// equal half extents look square and the whole layout scales together. The
@@ -287,7 +287,7 @@ fn pipeline_specs() -> Vec<PipelineSpec> {
 /// index counts into the shared mesh, and which pipeline draws each; each
 /// draw starts where the previous one ended (a running sum at queue time),
 /// so the ranges are contiguous and disjoint by construction. The order must
-/// match the order `build_mesh` appends geometry.
+/// match the order in which `build_mesh` appends geometry.
 const DRAWS: [(u32, usize); 18] = [
     (18, P_CUBE),       // cube faces 0-2 [0, 18)
     (18, P_CUBE),       // cube faces 3-5 [18, 36)  (the same pipeline, queued twice)
@@ -299,7 +299,7 @@ const DRAWS: [(u32, usize); 18] = [
     (6, P_BACKDROP),    // queued before the two panels drawn over it
     (6, P_ALPHA),
     (6, P_OPAQUE),
-    (6, P_DEPTH_WRITE_OFF), // queued before the panel it fails to occlude
+    (6, P_DEPTH_WRITE_OFF), // queued before the panel that it fails to occlude
     (6, P_DEPTH_WRITE_ON),
     (6, P_GRID_CLAMP_LINEAR),
     (6, P_GRID_REPEAT_LINEAR),
@@ -393,7 +393,7 @@ impl Game for MultiMesh {
         }
 
         // One node per DRAWS entry, in declaration (= draw) order. The ranges
-        // come from the same running sum the queue-time code used.
+        // come from the same running sum used by the queue-time code.
         let ranges = draw_ranges();
         let node = |i: usize| {
             let (first_index, index_count, pipeline_index) = ranges[i];
@@ -443,7 +443,7 @@ impl Game for MultiMesh {
 }
 
 /// Derives each draw's `(first_index, index_count, pipeline)` from `DRAWS`
-/// with the same running sum the queue-time code used, so the ranges stay
+/// with the same running sum used by the queue-time code, so the ranges stay
 /// contiguous, disjoint, and exactly cover `INDEX_COUNT`.
 fn draw_ranges() -> Vec<(u32, u32, usize)> {
     let mut next_first_index = 0;
@@ -735,7 +735,7 @@ fn push_triangle(vertices: &mut Vec<Vertex>, indices: &mut Vec<u32>, corners: [V
     indices.extend([base, base + 1, base + 2]);
 }
 
-/// The unit quad every test panel is drawn from: centered at the origin in
+/// The unit quad that every test panel is drawn from: centered at the origin in
 /// the xy plane facing +Z, corners at +/-1, 6 indices. `panel_model` does the
 /// scaling and placing. `uv` spans the quad from its top-left to its
 /// bottom-right, so values outside [0, 1] reach the sampler unmodified.

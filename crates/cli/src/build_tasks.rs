@@ -29,7 +29,7 @@ pub struct Config {
     pub shaders_source_dir: PathBuf,
     /// the directory to write shader spriv & json to
     pub compiled_shaders_dir: PathBuf,
-    /// the path prefix generated imports resolve the engine crate through:
+    /// the path prefix used by generated imports to resolve the engine crate:
     /// `"crate"` when the generated code lives in the engine itself (or in a
     /// stub crate like the check_crate fixture), `"mltrs"` for consumers
     pub import_root: String,
@@ -358,7 +358,7 @@ fn collect_graphics_shader_data(
     let mut required_resources = vec![];
 
     // reflection rejects varying struct inputs on the vertex entry point, so
-    // the only vertex-stage fact codegen needs is whether it reads SV_DrawIndex
+    // the only vertex-stage fact needed by codegen is whether it reads SV_DrawIndex
     let draw_kind = if reflection_json.vertex_entry_point.declares_draw_index() {
         GraphicsDrawKind::GraphicsIndirect
     } else {
@@ -501,7 +501,7 @@ struct ShaderAtlasModule {
     compute_entries: Vec<ShaderAtlasField>,
 }
 
-/// One `ShaderAtlas` field: its name and the module path its `Shader` lives in.
+/// One `ShaderAtlas` field: its name and the module path where its `Shader` lives.
 struct ShaderAtlasField {
     field_name: String,
     type_prefix: String,
@@ -557,7 +557,7 @@ struct ShaderComputeEntryModule {
     push_constant_budget: usize,
 }
 
-/// The types a shader emits into its own file — everything not hoisted into a
+/// The types emitted into a shader's own file — everything not hoisted into a
 /// shared slang module's file.
 fn local_type_defs(defs: &GeneratedTypeDefs) -> GeneratedTypeDefs {
     GeneratedTypeDefs {
@@ -1251,7 +1251,7 @@ impl GeneratedEnumDefinition {
     fn trait_derive_line(&self) -> String {
         // Debug/Clone/Copy/Serialize match what generated structs derive;
         // PartialEq/Eq/Default/Facet are added because an enum is a value type
-        // callers compare, construct, and edit through the facet-driven UI.
+        // that callers compare, construct, and edit through the facet-driven UI.
         "#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Default, Facet)]".to_string()
     }
 
@@ -1701,9 +1701,9 @@ fn assert_no_occupied_bytes_dropped(source_field: &StructField) {
     );
 }
 
-/// Returns the GPU alignment of a generated field, preferring an alignment the
-/// field carries explicitly. A generated enum is a `Named` type, which doesn't
-/// record its tag width and would otherwise fall back to 16.
+/// Returns the GPU alignment of a generated field, preferring any explicit
+/// alignment carried by the field. A generated enum is a `Named` type, which
+/// doesn't record its tag width and would otherwise fall back to 16.
 fn field_alignment(field: &GeneratedStructFieldDefinition) -> usize {
     field
         .rust_align
@@ -1756,8 +1756,8 @@ fn try_add_enum_def(enum_defs: &mut Vec<GeneratedEnumDefinition>, enum_type: &En
     for case in &enum_type.cases {
         let variant_name = case.name.to_upper_camel_case();
 
-        // rustc's duplicate-variant error doesn't mention the slang spelling
-        // the two cases came from, which is the only actionable part
+        // rustc's duplicate-variant error doesn't mention the slang spellings
+        // that the two cases came from, which is the only actionable part
         if let Some(clash) = cases.iter().find(|c| c.variant_name == variant_name) {
             panic!(
                 "enum '{}' cases '{}' and '{}' both generate the Rust variant \
@@ -2162,8 +2162,8 @@ impl TypeOwnerIndex {
         Ok(())
     }
 
-    /// The imports `module_name` needs for `roots`, grouped and sorted by owning
-    /// module. Roots `module_name` owns itself need no import.
+    /// The imports needed by `module_name` for `roots`, grouped and sorted by
+    /// owning module. Roots owned by `module_name` itself need no import.
     fn imports_for<'a>(
         &self,
         module_name: &str,
@@ -2819,7 +2819,7 @@ mod tests {
 
     /// The templates must emit rustfmt-clean rust. The snapshots record template
     /// output verbatim, so any drift here makes them disagree with the formatted
-    /// files an example crate commits.
+    /// files committed by an example crate.
     #[cfg(not(windows))]
     #[test]
     fn generated_rust_source_is_rustfmt_clean() {
@@ -3214,7 +3214,7 @@ mod tests {
         gather_struct_defs(&field, &mut GeneratedTypeDefs::default(), None);
     }
 
-    // an example of incorrect generated code we should catch
+    // an example of incorrect generated code that we should catch
     fn dropped_field_occupying_bytes() -> StructField {
         StructField::Resource(ResourceStructField {
             field_name: "dropped".to_string(),
@@ -3240,9 +3240,9 @@ mod tests {
         generate_std430_struct_fields(&[field], &mut GeneratedTypeDefs::default());
     }
 
-    /// The `(member index, byte offset)` pairs SPIR-V decorates a struct type with,
-    /// sorted by member. This is the *emitted* layout, as opposed to the reflected
-    /// one the generated `offset_of!` asserts pin.
+    /// The `(member index, byte offset)` pairs that SPIR-V decorates a struct type
+    /// with, sorted by member. This is the *emitted* layout, as opposed to the
+    /// reflected layout pinned by the generated `offset_of!` asserts.
     #[cfg(not(windows))]
     fn member_offsets(module: &rspirv::dr::Module, struct_id: u32) -> Vec<(u32, u32)> {
         use rspirv::dr::Operand;
@@ -3288,7 +3288,7 @@ mod tests {
 
     /// Pins the SPIR-V layout of Std430DataLayout pointer pointees. The generated
     /// Rust structs assert the *reflected* offsets; this test asserts the *emitted*
-    /// offsets match them, closing the loop reflection alone cannot close (the
+    /// offsets match them, closing the loop that reflection alone cannot close (the
     /// pointer's own element_type_layout() misreports layout-annotated pointees).
     /// This is the regression guard for slang upgrades changing pointer layout.
     #[cfg(not(windows))]
@@ -3564,8 +3564,8 @@ mod tests {
     /// The push-block twin of `pointer_pointee_spirv_layout`. Reflection reporting
     /// std430 and slang *emitting* std430 are two different claims: the generated
     /// `offset_of!` asserts only pin the first, since they are generated from the
-    /// same reflection they would agree with. A std140-shaped emission would round
-    /// `DrawInner` up to 16 and shift every member after it.
+    /// same reflection that they would agree with. A std140-shaped emission would
+    /// round `DrawInner` up to 16 and shift every member after it.
     #[cfg(not(windows))]
     #[test]
     fn push_constant_spirv_layout() {
@@ -4227,7 +4227,7 @@ float4 fragMain() : SV_Target {
     }
 
     // The accepted path is covered by the handle_* alignment fixtures; what
-    // stays here are the shapes the bindless heap cannot serve.
+    // stays here are the shapes that the bindless heap cannot serve.
     //
     // A separate Texture2D.Handle or SamplerState.Handle lights up slang's heap
     // bindings 2 and 0, and DescriptorHeap creates bindings 1 (combined image
@@ -4354,7 +4354,7 @@ float4 fragMain(Varying varying) : SV_Target {
     // The push-constant gate keys on the parameter's *category*, not just its type
     // kind: a plain `ConstantBuffer<T>` global has the same TypeKind::ConstantBuffer
     // but is a descriptor-backed UBO with no push-constant range, which codegen
-    // would emit as a std430 struct nothing ever writes.
+    // would emit as a std430 struct that nothing ever writes.
     #[cfg(not(windows))]
     #[test]
     fn a_plain_constant_buffer_global_is_rejected() {
@@ -4692,7 +4692,8 @@ void computeMain(uint3 dispatchThreadID : SV_DispatchThreadID, uniform DrawConst
     // does not fire. Slang gives it a descriptor set instead. Measured before the
     // allow-list landed: this reflected as `{binding 0, texture, compute}` in set
     // 0, with the ParameterBlock displaced to set 1 — so it corrupts the set
-    // indices codegen does know about, on top of declaring one it cannot fill.
+    // indices that codegen does know about, on top of declaring one that it
+    // cannot fill.
     #[cfg(not(windows))]
     #[test]
     fn a_compute_entry_point_descriptor_is_rejected() {

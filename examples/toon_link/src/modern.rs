@@ -518,7 +518,7 @@ pub struct ToonLinkModern {
     pub edit_state: ModernEditState,
     pipelines: Vec<ModernPipeline>,
     params_buffer: UniformBufferHandle<ModernParams>,
-    /// The vertex and index buffers every draw reads, shared with the
+    /// The vertex and index buffers read by every draw, shared with the
     /// GameCube mode under `ToonLinkHost`.
     mesh: Rc<LinkMesh>,
     args_buffer: ImmutableBufferHandle<DrawIndexedIndirectCommand>,

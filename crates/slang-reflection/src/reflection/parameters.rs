@@ -243,8 +243,8 @@ fn reflect_global_parameters(
 ///   push block struct declared as an annotated global parameter.
 /// - a parameter holding a resource becomes a *descriptor*, allocated a set of
 ///   its own by `add_entry_point_parameters` — which also displaces the
-///   `ParameterBlock`'s set index, so it corrupts the sets codegen does know
-///   about rather than merely adding one it doesn't.
+///   `ParameterBlock`'s set index, so it corrupts the sets that codegen does
+///   know about rather than merely adding one that it doesn't.
 fn reject_non_varying_entry_point_parameter(
     param: &slang::reflection::VariableLayout,
     parameter_name: &str,
@@ -639,8 +639,8 @@ fn reflect_struct_fields(
 
 /// A slang type's declared full name, eg.
 /// `Ptr<Item, Access.Immutable, AddressSpace.Device, Std430DataLayout>` or
-/// `DescriptorHandle<Sampler2D<vector<float,4>>>`. This is the only place some
-/// type identities survive: a pointer's layout annotation and a descriptor
+/// `DescriptorHandle<Sampler2D<vector<float,4>>>`. This is the only place where
+/// some type identities survive: a pointer's layout annotation and a descriptor
 /// handle both vanish from the *layout* type.
 fn declared_full_name(ty: &slang::reflection::Type) -> String {
     ty.full_name()
@@ -649,10 +649,10 @@ fn declared_full_name(ty: &slang::reflection::Type) -> String {
 }
 
 /// Reflects a `DescriptorHandle<T>` field off its declared full name.
-/// This the only place the handle survives (see [`declared_full_name`]).
+/// This is the only place where the handle survives (see [`declared_full_name`]).
 ///
-/// `declared_name` is known to start with `DescriptorHandle<`; everything this
-/// function does is decide whether the rest of it is a shape the heap can serve.
+/// `declared_name` is known to start with `DescriptorHandle<`; this function
+/// only decides whether the rest of it is a shape that the heap can serve.
 fn reflect_handle_field(
     field_name: String,
     binding: Option<Binding>,
@@ -712,7 +712,7 @@ fn reflect_handle_field(
 
 /// Only 16-byte vector elements (float4/int4/uint4) have stride == size in
 /// BOTH std140 and std430; every other element type would need stride-aware
-/// padding the codegen doesn't model (std140 rounds float[N]/float2[N]/
+/// padding that the codegen doesn't model (std140 rounds float[N]/float2[N]/
 /// float3[N] strides up to 16, and struct elements get struct-size rounding).
 fn validate_array_element(
     field_name: &str,
@@ -823,7 +823,7 @@ fn enum_tag_from_slang(scalar: slang::ScalarType, type_name: &str) -> anyhow::Re
         // A uint8_t/uint16_t tag lays out fine, but *reading* one makes slang
         // emit Int8/Int16 and UniformAndStorageBuffer{8,16}BitAccess. Those are
         // optional Vulkan feature bits, and requiring them would narrow the
-        // supported hardware for a tag width no shader here needs.
+        // supported hardware for a tag width that no shader here needs.
         slang::ScalarType::Uint8 | slang::ScalarType::Uint16 | slang::ScalarType::Int16 => {
             anyhow::bail!(
                 "enum '{type_name}' has a sub-32-bit tag type {scalar:?}; only uint \
@@ -891,7 +891,7 @@ pub fn reflect_compute_entry_point(
         // Compute entry point parameters are system values (SV_DispatchThreadID, etc.)
         // and don't need to be reflected for code generation — but they still have
         // to be walked, because a `uniform` parameter here is promoted to a push
-        // constant range that bypasses the annotated-global route codegen reads.
+        // constant range that bypasses the annotated-global route read by codegen.
         let params = vec![];
         for param in entry_point.parameters() {
             let parameter_name = param.name().unwrap().to_string();

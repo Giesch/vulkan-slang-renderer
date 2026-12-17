@@ -272,7 +272,7 @@ pub(crate) enum DrawCall {
 }
 
 impl DrawCall {
-    /// The index buffer an indexed draw binds; `None` for a vertex-count draw.
+    /// The index buffer bound by an indexed draw call, or `None` for a vertex-count draw call.
     pub(crate) fn index_buffer(&self) -> Option<BufferId> {
         match self {
             Self::VertexCount(_) => None,

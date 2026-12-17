@@ -88,7 +88,7 @@ use picking::PickingResources;
 mod descriptor_heap;
 use descriptor_heap::DescriptorHeap;
 
-/// the Vulkan API version the renderer requires and creates the instance with
+/// the Vulkan API version required by the renderer and used to create the instance
 const VULKAN_API_VERSION: u32 = vk::API_VERSION_1_3;
 
 /// enables both the validation layer and debug utils logging
@@ -1260,8 +1260,8 @@ impl Renderer {
         }
     }
 
-    /// setup-time initialization for a GPU-updated buffer; the only CPU write
-    /// path it has, safe because nothing is in flight yet
+    /// setup-time initialization for a GPU-updated buffer; its only CPU write
+    /// path, safe because nothing is in flight yet
     pub fn write_gpu_updated_all_frames<T>(
         &mut self,
         buf: &mut GpuUpdatedBufferHandle<T>,
@@ -1331,8 +1331,8 @@ impl Renderer {
     }
 
     /// Upload `indices` into a device-local index buffer for indexed draws.
-    /// `vertex_count` is the length of the vertex buffer the indices point
-    /// into; the shader pulls the vertices themselves through an address.
+    /// `vertex_count` is the length of the vertex buffer that the indices
+    /// point into; the shader pulls the vertices themselves through an address.
     ///
     /// Empty indices and a zero vertex count are always rejected. Debug builds
     /// also reject any index `>= vertex_count`; release builds skip that scan.
@@ -1591,7 +1591,7 @@ impl Renderer {
         config: PipelineConfig<K, P>,
     ) -> anyhow::Result<RendererPipeline> {
         // debug-only, and before create_graphics_pipeline below allocates a
-        // vk::Pipeline we would then have to leak
+        // vk::Pipeline that we would then have to leak
         #[cfg(debug_assertions)]
         config.validate_shader_interface()?;
 
@@ -1771,7 +1771,7 @@ impl Renderer {
     /// that `scripts/headless-sweep.sh --self-test` can confirm the sweep still
     /// detects a fault. Worth the branch: a sweep that has silently stopped
     /// detecting looks exactly like a passing one, and the alternative is a
-    /// procedure someone has to remember to run by hand.
+    /// procedure that someone has to remember to run by hand.
     ///
     /// Debug builds only, like validation itself.
     fn viewport_width(&self) -> f32 {
@@ -1816,7 +1816,7 @@ impl Renderer {
             // scope covers every command earlier in submission order on this queue,
             // including earlier submits, so this orders frame N's compute after
             // frame N-1's compute *and* graphics — both the RAW that
-            // `Gpu::previous_addr` needs and the WAR the ping-pong ring needs —
+            // `Gpu::previous_addr` needs and the WAR that the ping-pong ring needs —
             // without making frame N wait for all of frame N-1 to retire.
             cmd_memory_barrier2(
                 &self.device,
@@ -2175,7 +2175,7 @@ impl Renderer {
             }
 
             // vertex data is pulled through buffer addresses, so the only
-            // fixed-function buffer a draw binds is its index buffer
+            // fixed-function buffer bound by a draw is its index buffer
             if let Some(index_buffer) = draw_call.index_buffer() {
                 let index_buffer_changed = last_bound_index_buffer != Some(index_buffer);
                 if index_buffer_changed {
@@ -2565,7 +2565,7 @@ impl Renderer {
         gpu_update: impl FnOnce(&mut Gpu),
         on_submitted: impl FnOnce(),
     ) -> Result<(), anyhow::Error> {
-        // The slot the draws were queued against
+        // The slot that the draws were queued against
         let queue_flight_slot = self.flight_slot;
 
         #[cfg(debug_assertions)]
@@ -2596,10 +2596,10 @@ impl Renderer {
 
         // This frame's frame_timeline value. total_frames is only bumped once the
         // acquire below succeeds, which keeps total_frames equal to the highest
-        // value any submit has signalled. Bumping it earlier would leave a gap on
+        // value signalled by any submit. Bumping it earlier would leave a gap on
         // every ERROR_OUT_OF_DATE_KHR return, and two gaps in a row -- easy to hit
         // while drag-resizing -- would leave a later frame waiting forever on a
-        // value nothing ever signals.
+        // value that nothing ever signals.
         let frame_value = self.total_frames as u64 + 1;
 
         // 1. Wait until frame (N - MAX_FRAMES_IN_FLIGHT)'s graphics submit retires
@@ -3070,7 +3070,7 @@ impl Renderer {
             descriptor_set_layouts,
         ));
 
-        // rebuild with the state this pipeline was created with, not the
+        // rebuild with the state that this pipeline was created with, not the
         // default — otherwise a reloaded shader silently reverts to
         // alpha-blend / back-cull / depth-less
         let raster_state = render_pipeline_mut.raster_state;
@@ -3375,8 +3375,8 @@ impl<'a> RgbaPixels<'a> {
             "expected a non-empty image, got {width}x{height}"
         );
 
-        // u32 * u32 * 4 overflows u32 but not usize on the 64-bit targets this
-        // builds for; checked anyway so a 32-bit build can't wrap into a
+        // u32 * u32 * 4 overflows u32 but not usize on the 64-bit targets that
+        // this builds for; checked anyway so a 32-bit build can't wrap into a
         // too-small expectation that a short buffer would satisfy
         let expected = (width as usize)
             .checked_mul(height as usize)
@@ -3747,7 +3747,7 @@ fn choose_physical_device(
     Ok(chosen_device)
 }
 
-/// Names the update-after-bind limits this device reports as too small to hold
+/// Names the update-after-bind limits reported by this device as too small to hold
 /// `MAX_BINDLESS_TEXTURES`, each with its value; empty means the device is fine.
 ///
 /// A combined image sampler consumes a sampler descriptor *and* a sampled-image
@@ -4759,7 +4759,7 @@ fn create_descriptor_sets(
     Ok(descriptor_sets)
 }
 
-/// The single place a runtime-uploaded texture's format is decided. Both
+/// The single place where a runtime-uploaded texture's format is decided. Both
 /// variants are 4 bytes per texel, so only the sampling transfer differs.
 fn texture_format(color_space: TextureColorSpace) -> vk::Format {
     match color_space {
@@ -4795,8 +4795,8 @@ impl FormatBlockInfo {
 }
 
 /// The whitelist of texture formats supported for uploads, with the block
-/// layout each one stores its levels in. Block-compressed formats (eg. BC7) can
-/// be added here as needed.
+/// layout used to store each format's levels. Block-compressed formats (eg. BC7)
+/// can be added here as needed.
 ///
 /// `choose_physical_device` proves every entry is samplable before accepting a
 /// device, so nothing downstream re-checks the device.
@@ -4820,8 +4820,8 @@ fn texture_format_features() -> vk::FormatFeatureFlags {
         | vk::FormatFeatureFlags::SAMPLED_IMAGE_FILTER_LINEAR
 }
 
-/// The block layout `format` stores its levels in, or `None` if it isn't one
-/// the renderer uploads. See [`TEXTURE_FORMATS`].
+/// The block layout used by `format` to store its levels, or `None` if `format`
+/// is not uploaded by the renderer. See [`TEXTURE_FORMATS`].
 pub fn format_block_info(format: vk::Format) -> Option<FormatBlockInfo> {
     TEXTURE_FORMATS
         .iter()
@@ -4837,7 +4837,7 @@ pub fn mip_extent(extent: vk::Extent2D, level: usize) -> vk::Extent2D {
     }
 }
 
-/// The exact byte length one level of `extent` occupies in `block`'s layout.
+/// The exact byte length occupied by one level of `extent` in `block`'s layout.
 /// In whole blocks, so a compressed level rounds its dimensions up.
 pub fn level_byte_len(block: FormatBlockInfo, extent: vk::Extent2D) -> usize {
     extent.width.div_ceil(block.block_width) as usize
@@ -5348,7 +5348,7 @@ struct ShaderPipelineLayout {
     /// needs to be rebound after every `cmd_bind_pipeline`.
     bindless_heap_set: Option<u32>,
 
-    /// The single `All`-stage range this pipeline's push block declares, if any.
+    /// The single `All`-stage range declared by this pipeline's push block, if any.
     push_constant_range: Option<vk::PushConstantRange>,
 }
 
@@ -5749,7 +5749,7 @@ impl ToVk for shaders::json::ReflectedStageFlags {
     }
 }
 
-/// the interface a game uses to update gpu resources during a renderer draw call
+/// the interface used by a game to update gpu resources during a renderer draw call
 pub struct Gpu<'f> {
     flight_slot: usize,
     uniform_buffers: &'f mut UniformBufferStorage,
@@ -6389,7 +6389,7 @@ enum DrawCallConfig {
 }
 
 impl DrawCallConfig {
-    /// The index buffer an indexed draw binds; `None` for a vertex-count draw.
+    /// The index buffer bound by an indexed draw call, or `None` for a vertex-count draw call.
     fn index_buffer(&self) -> Option<vk::Buffer> {
         match self {
             Self::VertexCount(_) => None,

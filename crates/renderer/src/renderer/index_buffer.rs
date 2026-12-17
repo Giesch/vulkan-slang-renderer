@@ -18,8 +18,8 @@ impl IndexBufferIndex {
 }
 
 /// A device-local buffer of `u32` indices created by
-/// `Renderer::create_index_buffer`. Indexed draws bind it; the vertices it
-/// indexes are read by the shader through an address binding.
+/// `Renderer::create_index_buffer`. Indexed draws bind it, and the shader
+/// reads the indexed vertices through an address binding.
 #[derive(Debug)]
 pub struct IndexBufferHandle {
     index: IndexBufferIndex,
@@ -85,10 +85,10 @@ impl IndexBufferStorage {
     }
 }
 
-/// The setup-time checks `Renderer::create_index_buffer` runs before any GPU
-/// allocation. Vulkan cannot allocate an empty buffer, so emptiness is always
-/// rejected; the O(n) index scan runs only when `check_bounds` is set, which
-/// the renderer ties to debug builds.
+/// The setup-time checks that `Renderer::create_index_buffer` runs before any
+/// GPU allocation. Vulkan cannot allocate an empty buffer, so emptiness is
+/// always rejected; the O(n) index scan runs only when `check_bounds` is set,
+/// which the renderer ties to debug builds.
 pub(super) fn validate_indices(
     indices: &[u32],
     vertex_count: u32,

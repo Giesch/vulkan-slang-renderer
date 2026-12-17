@@ -54,7 +54,7 @@ pub trait IndexedIndirectArgs: crate::GPUWrite {
     fn first_instance(&self) -> u32;
 }
 
-/// A backend family and the exact indirect record it accepts.
+/// A backend family and the exact indirect record that it accepts.
 pub trait BackendTypes {
     type IndirectCommand: IndexedIndirectArgs;
     type Resource;

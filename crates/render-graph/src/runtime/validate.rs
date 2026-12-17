@@ -871,7 +871,7 @@ pub(crate) fn validate(
         }
     }
     // Only a `Write` advances the run-state cursor, so a previous version
-    // exists only for a texture some command writes; a mutate edits in place.
+    // exists only for a texture written by some command; a mutate edits in place.
     for (tex, command) in prev_readers {
         if !written_anywhere.contains(&tex) {
             errors.push(GraphError::PrevReadWithoutWrite {
@@ -1076,7 +1076,7 @@ mod tests {
     }
 
     /// the jacobi shape: the uniform block is written once for the whole loop,
-    /// so it cannot name a texture the loop rotates per iteration
+    /// so it cannot name a texture that the loop rotates per iteration
     #[test]
     fn loop_body_uniform_may_not_reference_rotating_texture() {
         let mut builder = DescBuilder::new(1);

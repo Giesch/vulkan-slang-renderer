@@ -688,7 +688,7 @@ mod tests {
         Some(PushInput { size: 16, bindings })
     }
 
-    /// the texture ids a uniform decl binds, paired with their access
+    /// the texture ids bound by a uniform decl, paired with their access
     fn uniform_refs(out: &LowerOutput, id: UniformId) -> Vec<ResourceRef> {
         out.desc.uniforms[id.0 as usize]
             .source
@@ -1047,8 +1047,8 @@ mod tests {
         assert_eq!(raster.draws[1].name, "draw1");
     }
 
-    /// every table row carries a name, because names are the only handle an
-    /// error message has on a resource
+    /// every table row carries a name, because names are the only handle that
+    /// an error message has on a resource
     #[test]
     fn lowered_tables_carry_diagnostic_names() {
         let mut cx = LowerCtx::new(textures(1));

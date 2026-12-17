@@ -95,15 +95,15 @@ impl GeneratedType {
         }
     }
 
-    /// Whether this is a GPU address or bindless handle, the field types the
+    /// Whether this is a GPU address or bindless handle, the field types that the
     /// render graph resolves from bindings rather than copying as frame data.
     pub(super) fn is_graph_resource(&self) -> bool {
         matches!(self, Self::Address { .. } | Self::BindlessHandle(_))
     }
 
     /// The GPU alignment of a source field of this type. Leaf types and the
-    /// 16-byte vector arrays reflection admits align identically in std140 and
-    /// std430; `Named` carries no layout metadata and falls back to 16.
+    /// 16-byte vector arrays admitted by reflection align identically in std140
+    /// and std430; `Named` carries no layout metadata and falls back to 16.
     pub(super) fn gpu_alignment(&self) -> usize {
         match self {
             Self::Scalar(Scalar::F32 | Scalar::I32 | Scalar::U32) => 4,

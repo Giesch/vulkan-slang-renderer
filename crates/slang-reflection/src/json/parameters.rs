@@ -209,7 +209,7 @@ pub enum Binding {
 }
 
 impl Binding {
-    /// The offset and size a binding occupies in its enclosing block. Uniform
+    /// The offset and size occupied by a binding in its enclosing block. Uniform
     /// and push-constant fields measure bytes; every other category measures an
     /// index into a descriptor set or a varying slot, and occupies no bytes.
     ///
@@ -403,7 +403,7 @@ pub struct DescriptorHandleStructField {
     pub shape: DescriptorHandleShape,
 }
 
-/// The descriptor type a handle resolves to. Only combined image samplers
+/// The descriptor type that a handle resolves to. Only combined image samplers
 /// and storage images are supported.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -461,12 +461,12 @@ pub struct EnumCase {
     pub value: i64,
 }
 
-/// The integer type a slang enum is laid out as.
+/// The integer type used to lay out a slang enum.
 ///
 /// 32-bit tags only. A `uint8_t`/`uint16_t` tag would be laid out at its natural
 /// 1/2-byte alignment, but reading one makes slang emit Int8/Int16 and the
 /// UniformAndStorageBuffer{8,16}BitAccess capabilities — optional Vulkan feature
-/// bits the renderer deliberately does not require. See `enum_tag_from_slang`.
+/// bits that the renderer deliberately does not require. See `enum_tag_from_slang`.
 ///
 /// Deliberately separate from ScalarType: widening ScalarType to carry Int32
 /// would also start accepting plain `int` *scalar* fields, which codegen's

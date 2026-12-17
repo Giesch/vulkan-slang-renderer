@@ -80,8 +80,8 @@ const CULL_OVERRIDE: Option<CullMode> = None;
 /// 1.24 world units.
 const MODEL_SCALE: f32 = 0.01;
 
-/// Radians per second the model turns about Y. Light 0 is fixed in world
-/// space, so this rotation sweeps the terminator.
+/// Radians per second at which the model turns about Y. Light 0 is fixed in
+/// world space, so this rotation sweeps the terminator.
 const MODEL_SPIN: f32 = 20.0 * (PI / 180.0);
 
 /// The number of frames in the rolling FPS average.
@@ -257,7 +257,7 @@ fn group_batches(manifest: &Manifest) -> anyhow::Result<DrawGroups> {
         }
     }
 
-    // The same assertion `playerInit` makes. It fires if `--casual` or a
+    // The same assertion made by `playerInit`. It fires if `--casual` or a
     // converter change perturbs the material table. It also covers "every
     // translucent batch was consumed": `decal_role` returns `Some` for every
     // translucent material, or bails.
@@ -411,7 +411,7 @@ const EFLIGHT_ELEVATION: f32 = -0.35;
 ///
 /// The game overwrites both registers every frame in
 /// `setLightTevColorType_sub` (`tww/src/d/d_kankyo.cpp:1817-1829`), so the
-/// manifest's values are only the defaults J3D loaded. `setLight_actor`
+/// manifest's values are only the defaults loaded by J3D. `setLight_actor`
 /// (`tww/src/d/d_kankyo.cpp:1328-1353`) wires `Pale` to `dKy_tevstr_c`.
 ///
 /// These seed the debug window's `env_actor_c0` and `env_actor_k0` pickers,
@@ -420,7 +420,7 @@ const EFLIGHT_ELEVATION: f32 = -0.35;
 const ENV_ACTOR_C0: Vec3 = rgb8(156, 140, 134);
 const ENV_ACTOR_K0: Vec3 = rgb8(255, 255, 255);
 
-/// A GX color, written as the bytes the decomp and the disc data hold. The
+/// A GX color, written as the bytes held by the decomp and the disc data. The
 /// constants stay greppable against their sources.
 const fn rgb8(r: u8, g: u8, b: u8) -> Vec3 {
     Vec3::new(r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0)
@@ -461,9 +461,9 @@ impl LightRig {
 
         [
             dir(LIGHT0_AZIMUTH, LIGHT0_ELEVATION).extend(0.0),
-            // Model space to world space by the same Y rotation the vertices
-            // get. That rotation pins the light to Link. The light shows only
-            // when `eflight` is on, because its color is otherwise black.
+            // Model space to world space by the same Y rotation applied to the
+            // vertices. That rotation pins the light to Link. The light shows
+            // only when `eflight` is on, because its color is otherwise black.
             (Mat3::from_rotation_y(spin) * dir(EFLIGHT_AZIMUTH, self.eflight_elevation))
                 .extend(0.0),
         ]
@@ -585,12 +585,12 @@ impl LinkMesh {
         Ok(Self { vertices, indices })
     }
 
-    /// The address the shaders read `params.vertices` from.
+    /// The address from which the shaders read `params.vertices`.
     pub(crate) fn vertices_addr(&self, renderer: &FrameRenderer) -> ImmutableAddr<Vertex> {
         renderer.singleton_addr(&self.vertices)
     }
 
-    /// The index buffer every batch's indirect command indexes.
+    /// The index buffer indexed by every batch's indirect command.
     pub(crate) fn indices(&self) -> &IndexBufferHandle {
         &self.indices
     }
@@ -682,7 +682,7 @@ fn texture_options(entry: &TextureEntry) -> anyhow::Result<TextureOptions> {
             wrap_u: wrap(entry.wrap_u),
             wrap_v: wrap(entry.wrap_v),
         },
-        // GX has no sRGB, so the stored texels are raw values the shader
+        // GX has no sRGB, so the stored texels are raw values that the shader
         // consumes directly. The fragment shader applies its own sRGB decode
         // for the _SRGB color target.
         color_space: TextureColorSpace::Unorm,
@@ -729,7 +729,7 @@ fn load_textures(
     Ok(textures)
 }
 
-/// The texture the shader reads for `material` at `slot`, as a heap handle.
+/// The texture read by the shader for `material` at `slot`, as a heap handle.
 /// It is the referenced albedo or ramp if the material has a texmap there, and
 /// the 1×1 dummy otherwise. A handle is data: it goes in the `Material`
 /// struct, not into a descriptor set, so one pipeline serves every material.
@@ -1011,7 +1011,7 @@ pub struct ToonLink {
     /// One block for the whole example, shared by all 5 pipelines. It holds
     /// the frame globals, and `draw` uploads it.
     params_buffer: UniformBufferHandle<ToonLinkParams>,
-    /// The vertex and index buffers every run draws, shared with the Modern
+    /// The vertex and index buffers drawn by every run, shared with the Modern
     /// mode under [`ToonLinkHost`].
     mesh: Rc<LinkMesh>,
     /// One indirect command per batch, in `draw_order`.
@@ -1299,9 +1299,9 @@ fn selected_mode(index: usize) -> SelectedMode {
 }
 
 /// The host's renderer-independent share of the animation seam. It owns the
-/// one [`AnimationPlayer`] both modes draw from, applies the UI's buffered
-/// commands once before draw, advances the shared clock during update, and publishes the
-/// palette for the selected mode's draw.
+/// one [`AnimationPlayer`] that both modes draw from, applies the UI's buffered
+/// commands once before draw, advances the shared clock during update, and
+/// publishes the palette for the selected mode's draw.
 struct AnimationHost {
     player: Option<AnimationPlayer>,
     /// Why there is no player: the skeleton could not produce a bind pose.
@@ -2181,7 +2181,7 @@ mod host_tests {
             applied
         }
 
-        /// The draw half: the palette either mode would upload this frame.
+        /// The draw half: the palette that either mode would upload this frame.
         fn palette(&mut self) -> Vec<Mat4> {
             self.host
                 .prepare_frame(&mut self.settings.animation)
@@ -2668,7 +2668,7 @@ mod host_tests {
     }
 
     /// A mode whose skin failed to load reports a static reason, and the host
-    /// disables playback rather than animating a palette the mode ignores.
+    /// disables playback rather than animating a palette that the mode ignores.
     /// The `SkinningBuffers` → `setup` link itself needs a renderer; this
     /// covers everything after it.
     #[test]

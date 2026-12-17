@@ -49,7 +49,7 @@ impl PipelineIndex for ComputePipelineIndex {
 
 /// A marker trait for different draw call types
 pub trait DrawCall {
-    /// The typed index into the storage this draw-call kind lives in.
+    /// The typed index into the storage that this draw-call kind lives in.
     type Index: PipelineIndex;
 }
 
@@ -273,7 +273,7 @@ impl StencilSupport {
     }
 }
 
-/// The stencil test and write behavior a graphics pipeline is baked with.
+/// The stencil test and write behavior baked into a graphics pipeline.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StencilMode(pub(crate) StencilModeKind);
 
@@ -289,7 +289,7 @@ pub(crate) enum StencilModeKind {
     TestEqual { reference: u8 },
 }
 
-/// The fixed-function raster state a graphics pipeline is baked with.
+/// The fixed-function raster state baked into a graphics pipeline.
 /// [`RasterState::default()`] reproduces the renderer's original hardcoded
 /// pipeline exactly, so leaving it alone is always a no-op.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

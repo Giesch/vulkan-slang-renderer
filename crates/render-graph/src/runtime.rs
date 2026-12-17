@@ -125,7 +125,7 @@ impl PickingPipelineKey {
     }
 }
 
-/// The graph's id for a fixed external texture the graph does not track
+/// The graph's id for a fixed external texture not tracked by the graph
 /// ie, a bindless heap slot
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct ExternalTexId(u64);
@@ -192,7 +192,7 @@ impl GraphTex {
     }
 }
 
-/// The logical resource declarations a graph is built from.
+/// The logical resource declarations used to build a graph.
 /// In practice, only textures (at least for now).
 #[derive(Default)]
 pub struct ResourcePlanner {
@@ -225,7 +225,7 @@ impl ResourcePlanner {
 }
 
 /// A sampled read of a texture: a graph texture's latest version, or a fixed
-/// external texture the graph does not track.
+/// external texture not tracked by the graph.
 #[derive(Debug, Clone, Copy)]
 pub struct SampledTexBinding {
     inner: SampledRef,
@@ -255,7 +255,7 @@ enum StorageTexAccess {
 }
 
 /// A storage-image binding: a graph texture with a declared access, or a
-/// fixed external storage image the graph does not track.
+/// fixed external storage image not tracked by the graph.
 #[derive(Debug, Clone, Copy)]
 pub struct StorageTexBinding {
     inner: StorageRef,
@@ -733,7 +733,7 @@ pub struct LoopCount(pub u32);
 /// Implemented by the node types below and by tuples of nodes.
 /// Games compose values, they do not implement this.
 pub trait GraphNode {
-    /// The per-frame value this node consumes from the params tuple.
+    /// The per-frame value that this node consumes from the params tuple.
     type Frame;
 
     /// Lowers this node into the graph's build-time representation.
@@ -1570,7 +1570,7 @@ impl PlanCtx<'_> {
 
     /// Resolves a lowered draw call against the live index buffers. The
     /// backend's index count is authoritative: [`RenderGraph::new`] checked
-    /// index ranges against the count the slot was minted with.
+    /// index ranges against the count recorded when the slot was minted.
     fn draw_call(&self, call: LowerDrawCall) -> anyhow::Result<DrawCallConfig> {
         let draw_call = match call {
             LowerDrawCall::VertexCount(vertex_count) => DrawCallConfig::VertexCount(vertex_count),

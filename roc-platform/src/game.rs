@@ -13,7 +13,7 @@ use crate::generated::shader_atlas::ShaderAtlas;
 use crate::generated::shader_atlas::basic_triangle::*;
 
 /// `Game::window_title` is an associated fn returning `&'static str`, so the
-/// title Roc supplies cannot be threaded through an argument. A `OnceLock` in a
+/// title supplied by Roc cannot be threaded through an argument. A `OnceLock` in a
 /// static outlives the process, so borrowing from it yields a real `&'static str`.
 static WINDOW_TITLE: OnceLock<String> = OnceLock::new();
 

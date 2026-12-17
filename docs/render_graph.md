@@ -146,8 +146,8 @@ Errors arrive in three stages, each with its own scope:
 - `graph.prepare(&mut renderer)` — device limits and resource creation:
   texture extents against `maxImageDimension2D` (checked before any
   allocation), then texture allocation, clear, and sampled-alias creation.
-  A failure produces no executable graph. Resources the renderer already
-  registered before the failure stay registered — the renderer's existing
+  A failure produces no executable graph. Resources already registered by
+  the renderer before the failure stay registered — the renderer's existing
   ownership rules destroy them at teardown; preparation has no rollback.
 - `prepared.execute` — runtime conditions on live resources: dropped buffer
   slots and oversized uploads. These are re-checked on every execution, so
@@ -220,14 +220,14 @@ write-version back; mutations edit the current version in place and do not
 move it.
 
 The graph derives the physical image count per texture: 2 when a node reads
-a texture it also writes (or any node uses `read_previous`), otherwise 1.
+a texture that it also writes (or any node uses `read_previous`), otherwise 1.
 Physical images are created cleared. Rotation, including across the frame
 boundary, is graph-internal; odd loop trip counts are legal. Version cursors
 commit after successful GPU submission. A frame skipped during swapchain image
 acquisition preserves the previous cursors; a presentation failure after
 submission keeps the committed versions.
 
-A sampled texture the game creates itself (for example a storage texture
+A sampled texture created by the game itself (for example a storage texture
 filled with `write_storage_texture` at setup and then exposed through
 `storage_texture_as_sampled`) binds via `handle.bindless_handle().into()`.
 External sampled textures take no part in version tracking. Mutable external
@@ -276,8 +276,9 @@ An `IndexBufferHandle` is affine like the others: the graph captures its
 
 `upload(slot)` is a node that copies a `Vec<T>` from the params tuple
 into the buffer each frame; the slot is a `CpuUpdatedSlot<T>`, or the storage
-buffer handle it is minted from. An oversized vector returns an error identifying
-the storage slot and capacity, before any staged writes reach GPU memory.
+buffer handle from which it is minted. An oversized vector returns an error
+identifying the storage slot and capacity, before any staged writes reach GPU
+memory.
 
 ## Nodes
 
