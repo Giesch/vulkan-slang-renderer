@@ -1963,7 +1963,14 @@ fn field_is_readable(
 
     match field.field_type.innermost_element() {
         GeneratedType::Scalar(_) => true,
-        GeneratedType::Glam(glam_type) => *glam_type != GlamType::Vec3,
+        GeneratedType::Glam(glam_type) => match glam_type {
+            GlamType::Vec2
+            | GlamType::Vec4
+            | GlamType::IVec4
+            | GlamType::UVec4
+            | GlamType::Mat4 => true,
+            GlamType::Vec3 => false,
+        },
         GeneratedType::Named(id) => readable_named.contains(id.as_str()),
         GeneratedType::Address { .. }
         | GeneratedType::BindlessHandle(_)
