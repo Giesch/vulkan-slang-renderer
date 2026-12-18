@@ -32,13 +32,20 @@ impl FrameLookup for Backend {
     fn uniform_live(&self, _: usize) -> bool {
         true
     }
+
     fn storage_live(&self, _: usize) -> bool {
         true
     }
+
     fn singleton_live(&self, _: usize) -> bool {
         true
     }
-    fn whole_index_count(&self, _: usize) -> u32 {
+
+    fn index_buffer_live(&self, _: usize) -> bool {
+        true
+    }
+
+    fn index_count(&self, _: usize) -> u32 {
         0
     }
 }

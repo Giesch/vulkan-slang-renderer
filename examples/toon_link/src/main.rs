@@ -1,6 +1,6 @@
 //! Renders Toon Link from The Wind Waker.
 //!
-//! All 24 batches draw from one shared mesh, through 5 pipelines and one
+//! All 24 batches draw from one shared [`LinkMesh`], through 5 pipelines and one
 //! bindless `Material` buffer. They record as 7 `cmd_draw_indexed_indirect`
 //! commands, one per run of consecutive batches that share a pipeline. Each
 //! sub-draw resolves its material through `SV_DrawIndex`. See [`Run`].
@@ -50,11 +50,11 @@ use mltrs::shaders::atlas::ShaderAtlasRoot;
 // `mm::BlendMode` collide with the renderer's pipeline enums of the same name.
 use gx::model_manifest::{self as mm, Batch, Manifest, MaterialEntry, TextureEntry};
 use mltrs::renderer::{
-    BindlessHandle, BlendMode, CullMode, DepthCompare, DrawError, DrawIndexedIndirect,
-    FrameRenderer, GraphicsPipelineHandle, ImmutableBufferHandle, MeshHandle, PushBlock,
+    BindlessHandle, BlendMode, CullMode, DepthCompare, DrawError, FrameRenderer, GraphicsIndirect,
+    ImmutableAddr, ImmutableBufferHandle, IndexBufferHandle, PipelineHandle, PushBlock,
     RasterState, Renderer, RgbaPixels, Sampler2D, SamplerOptions, SingletonBufferHandle,
     StencilMode, TextureColorSpace, TextureFilter, TextureHandle, TextureOptions, TextureWrap,
-    TypedVertex, UniformBufferHandle,
+    UniformBufferHandle,
 };
 
 use crate::animation_player::{
@@ -80,8 +80,8 @@ const CULL_OVERRIDE: Option<CullMode> = None;
 /// 1.24 world units.
 const MODEL_SCALE: f32 = 0.01;
 
-/// Radians per second the model turns about Y. Light 0 is fixed in world
-/// space, so this rotation sweeps the terminator.
+/// Radians per second at which the model turns about Y. Light 0 is fixed in
+/// world space, so this rotation sweeps the terminator.
 const MODEL_SPIN: f32 = 20.0 * (PI / 180.0);
 
 /// The number of frames in the rolling FPS average.
@@ -257,7 +257,7 @@ fn group_batches(manifest: &Manifest) -> anyhow::Result<DrawGroups> {
         }
     }
 
-    // The same assertion `playerInit` makes. It fires if `--casual` or a
+    // The same assertion made by `playerInit`. It fires if `--casual` or a
     // converter change perturbs the material table. It also covers "every
     // translucent batch was consumed": `decal_role` returns `Some` for every
     // translucent material, or bails.
@@ -411,7 +411,7 @@ const EFLIGHT_ELEVATION: f32 = -0.35;
 ///
 /// The game overwrites both registers every frame in
 /// `setLightTevColorType_sub` (`tww/src/d/d_kankyo.cpp:1817-1829`), so the
-/// manifest's values are only the defaults J3D loaded. `setLight_actor`
+/// manifest's values are only the defaults loaded by J3D. `setLight_actor`
 /// (`tww/src/d/d_kankyo.cpp:1328-1353`) wires `Pale` to `dKy_tevstr_c`.
 ///
 /// These seed the debug window's `env_actor_c0` and `env_actor_k0` pickers,
@@ -420,7 +420,7 @@ const EFLIGHT_ELEVATION: f32 = -0.35;
 const ENV_ACTOR_C0: Vec3 = rgb8(156, 140, 134);
 const ENV_ACTOR_K0: Vec3 = rgb8(255, 255, 255);
 
-/// A GX color, written as the bytes the decomp and the disc data hold. The
+/// A GX color, written as the bytes held by the decomp and the disc data. The
 /// constants stay greppable against their sources.
 const fn rgb8(r: u8, g: u8, b: u8) -> Vec3 {
     Vec3::new(r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0)
@@ -461,9 +461,9 @@ impl LightRig {
 
         [
             dir(LIGHT0_AZIMUTH, LIGHT0_ELEVATION).extend(0.0),
-            // Model space to world space by the same Y rotation the vertices
-            // get. That rotation pins the light to Link. The light shows only
-            // when `eflight` is on, because its color is otherwise black.
+            // Model space to world space by the same Y rotation applied to the
+            // vertices. That rotation pins the light to Link. The light shows
+            // only when `eflight` is on, because its color is otherwise black.
             (Mat3::from_rotation_y(spin) * dir(EFLIGHT_AZIMUTH, self.eflight_elevation))
                 .extend(0.0),
         ]
@@ -543,6 +543,57 @@ fn load_vertices(path: &Path, expected_count: u32) -> anyhow::Result<Vec<ModelVe
         .collect();
 
     Ok(vertices)
+}
+
+/// The converted mesh on the GPU, shared by both render modes. The shaders
+/// pull vertices from `vertices` through `params.vertices[SV_VertexID]`, and
+/// every batch's indirect command indexes `indices`.
+pub(crate) struct LinkMesh {
+    vertices: SingletonBufferHandle<Vertex>,
+    indices: IndexBufferHandle,
+}
+
+impl LinkMesh {
+    /// Load the converted mesh in `dir`, validate it against `manifest`, and
+    /// upload it.
+    fn load(renderer: &mut Renderer, dir: &Path, manifest: &Manifest) -> anyhow::Result<Self> {
+        let vertices = load_vertices(
+            &dir.join(&manifest.buffers.vertices),
+            manifest.buffers.vertex_count,
+        )?;
+        let indices = load_indices(
+            &dir.join(&manifest.buffers.indices),
+            manifest.buffers.index_count,
+        )?;
+
+        validate_manifest(manifest, &vertices, &indices)?;
+
+        let gpu_vertices: Vec<Vertex> = vertices
+            .iter()
+            .map(|vertex| Vertex {
+                position: vertex.position,
+                _padding_0: Default::default(),
+                normal: vertex.normal,
+                _padding_1: Default::default(),
+                uv0: vertex.uv0,
+                _padding_2: Default::default(),
+            })
+            .collect();
+        let vertices = renderer.create_singleton_buffer(&gpu_vertices)?;
+        let indices = renderer.create_index_buffer(&indices, vertices.len())?;
+
+        Ok(Self { vertices, indices })
+    }
+
+    /// The address from which the shaders read `params.vertices`.
+    pub(crate) fn vertices_addr(&self, renderer: &FrameRenderer) -> ImmutableAddr<Vertex> {
+        renderer.singleton_addr(&self.vertices)
+    }
+
+    /// The index buffer indexed by every batch's indirect command.
+    pub(crate) fn indices(&self) -> &IndexBufferHandle {
+        &self.indices
+    }
 }
 
 fn load_indices(path: &Path, expected_count: u32) -> anyhow::Result<Vec<u32>> {
@@ -631,7 +682,7 @@ fn texture_options(entry: &TextureEntry) -> anyhow::Result<TextureOptions> {
             wrap_u: wrap(entry.wrap_u),
             wrap_v: wrap(entry.wrap_v),
         },
-        // GX has no sRGB, so the stored texels are raw values the shader
+        // GX has no sRGB, so the stored texels are raw values that the shader
         // consumes directly. The fragment shader applies its own sRGB decode
         // for the _SRGB color target.
         color_space: TextureColorSpace::Unorm,
@@ -678,7 +729,7 @@ fn load_textures(
     Ok(textures)
 }
 
-/// The texture the shader reads for `material` at `slot`, as a heap handle.
+/// The texture read by the shader for `material` at `slot`, as a heap handle.
 /// It is the referenced albedo or ramp if the material has a texmap there, and
 /// the 1×1 dummy otherwise. A handle is data: it goes in the `Material`
 /// struct, not into a descriptor set, so one pipeline serves every material.
@@ -799,8 +850,7 @@ const EXPECTED_RASTER_STATES: usize = 5;
 /// `Manifest::materials`. Push order defines a [`MaterialSlot`].
 struct MaterialTable {
     /// One pipeline per distinct [`RasterState`], in first-use order.
-    pipelines:
-        Vec<GraphicsPipelineHandle<TypedVertex<Vertex>, DrawIndexedIndirect, PushBlock<MultiDraw>>>,
+    pipelines: Vec<PipelineHandle<GraphicsIndirect, PushBlock<MultiDraw>>>,
     /// Maps a `MaterialSlot` to an index into [`Self::pipelines`]. Many slots
     /// share one pipeline.
     pipeline_of_slot: Vec<usize>,
@@ -815,7 +865,6 @@ fn build_materials(
     renderer: &mut Renderer,
     shader: &Shader,
     manifest: &Manifest,
-    mesh: &MeshHandle<Vertex>,
     params_buffer: &UniformBufferHandle<ToonLinkParams>,
     textures: &[Option<TextureHandle>],
     dummy: &TextureHandle,
@@ -830,13 +879,12 @@ fn build_materials(
         let pipeline_index = match raster_states.iter().position(|&seen| seen == raster) {
             Some(index) => index,
             None => {
-                // Every pipeline shares the one params buffer and the one
-                // mesh. Only the raster state differs.
+                // Every pipeline shares the one params buffer, and every
+                // draw the one mesh. Only the raster state differs. The
+                // shader reads SV_DrawIndex, so the config is GraphicsIndirect.
                 let pipeline_config = shader
                     .pipeline_config(Resources { params_buffer })
-                    .with_shared_mesh(mesh)
-                    .with_raster_state(raster)
-                    .indirect();
+                    .with_raster_state(raster);
                 pipelines.push(renderer.create_pipeline(pipeline_config)?);
                 raster_states.push(raster);
                 pipelines.len() - 1
@@ -963,6 +1011,9 @@ pub struct ToonLink {
     /// One block for the whole example, shared by all 5 pipelines. It holds
     /// the frame globals, and `draw` uploads it.
     params_buffer: UniformBufferHandle<ToonLinkParams>,
+    /// The vertex and index buffers drawn by every run, shared with the Modern
+    /// mode under [`ToonLinkHost`].
+    mesh: Rc<LinkMesh>,
     /// One indirect command per batch, in `draw_order`.
     args_buffer: ImmutableBufferHandle<DrawIndexedIndirectCommand>,
     /// The material pointer of the matching args_buffer entry.
@@ -1020,6 +1071,7 @@ impl ToonLink {
 
         renderer.queue_draw_indexed_indirect_with_push_constants(
             &self.materials.pipelines[run.pipeline],
+            self.mesh.indices(),
             &self.args_buffer,
             run.first,
             run.count,
@@ -1066,29 +1118,27 @@ impl Game for ToonLink {
     {
         let dir = converted_dir();
         let manifest = load_manifest(&dir)?;
+        let mesh = Rc::new(LinkMesh::load(renderer, &dir, &manifest)?);
 
-        let vertices = load_vertices(
-            &dir.join(&manifest.buffers.vertices),
-            manifest.buffers.vertex_count,
-        )?;
-        let indices = load_indices(
-            &dir.join(&manifest.buffers.indices),
-            manifest.buffers.index_count,
-        )?;
+        Self::with_mesh(renderer, shaders, &dir, &manifest, mesh)
+    }
 
-        validate_manifest(&manifest, &vertices, &indices)?;
+    fn draw(&mut self, renderer: FrameRenderer) -> Result<(), DrawError> {
+        self.draw_posed(renderer, None)
+    }
+}
 
-        let classic_vertices: Vec<_> = vertices
-            .iter()
-            .map(|vertex| Vertex {
-                position: vertex.position,
-                normal: vertex.normal,
-                uv0: vertex.uv0,
-            })
-            .collect();
-        let mesh = renderer.create_mesh(&classic_vertices, &indices)?;
-
-        let textures = load_textures(renderer, &dir, &manifest)?;
+impl ToonLink {
+    /// Set up the GameCube mode over an already uploaded `mesh`, which
+    /// [`ToonLinkHost`] shares with the Modern mode.
+    fn with_mesh(
+        renderer: &mut Renderer,
+        shaders: ShaderAtlas,
+        dir: &Path,
+        manifest: &Manifest,
+        mesh: Rc<LinkMesh>,
+    ) -> anyhow::Result<Self> {
+        let textures = load_textures(renderer, dir, manifest)?;
         let white_square = renderer.create_texture_with_options(
             "toon_link_white_square",
             RgbaPixels::new(1, 1, &[255; 4])?,
@@ -1106,15 +1156,14 @@ impl Game for ToonLink {
         let materials = build_materials(
             renderer,
             &shaders.toon_link,
-            &manifest,
-            &mesh,
+            manifest,
             &params_buffer,
             &textures,
             &white_square,
         )?;
         let materials_buffer = renderer.create_singleton_buffer(&materials.base)?;
 
-        let groups = group_batches(&manifest)?;
+        let groups = group_batches(manifest)?;
         let draw_order = groups.draw_order();
         // A dropped batch has no other symptom than a missing decal. See
         // `DrawGroups::draw_order`.
@@ -1126,7 +1175,7 @@ impl Game for ToonLink {
         );
 
         let draw_list = build_draw_list(
-            &manifest,
+            manifest,
             &draw_order,
             &materials,
             renderer,
@@ -1135,7 +1184,7 @@ impl Game for ToonLink {
         let args_buffer = renderer.create_indirect_buffer(&draw_list.commands)?;
         let individual_draw_buffer =
             renderer.create_singleton_buffer(&draw_list.individual_draws)?;
-        let skinning = SkinningBuffers::new(renderer, &dir, &manifest)?;
+        let skinning = SkinningBuffers::new(renderer, dir, manifest)?;
 
         let edit_state = EditState {
             fps: Label::new("FPS: --"),
@@ -1153,6 +1202,7 @@ impl Game for ToonLink {
             host_spin: None,
             materials,
             params_buffer,
+            mesh,
             args_buffer,
             individual_draw_buffer,
             runs: draw_list.runs,
@@ -1165,12 +1215,6 @@ impl Game for ToonLink {
         Ok(game)
     }
 
-    fn draw(&mut self, renderer: FrameRenderer) -> Result<(), DrawError> {
-        self.draw_posed(renderer, None)
-    }
-}
-
-impl ToonLink {
     /// Draw with `palette` as this frame's joint palette, one
     /// `animated_world * inverse_bind_world` per skeleton joint. `None` is the
     /// bind pose (identity), used when there is no host or no player.
@@ -1219,7 +1263,7 @@ impl ToonLink {
             _padding_0: Default::default(),
             palette: skinning.palette,
             skinning: skinning.skinning,
-            _padding_1: Default::default(),
+            vertices: self.mesh.vertices_addr(&renderer),
         };
 
         let bind_pose;
@@ -1255,9 +1299,9 @@ fn selected_mode(index: usize) -> SelectedMode {
 }
 
 /// The host's renderer-independent share of the animation seam. It owns the
-/// one [`AnimationPlayer`] both modes draw from, applies the UI's buffered
-/// commands once before draw, advances the shared clock during update, and publishes the
-/// palette for the selected mode's draw.
+/// one [`AnimationPlayer`] that both modes draw from, applies the UI's buffered
+/// commands once before draw, advances the shared clock during update, and
+/// publishes the palette for the selected mode's draw.
 struct AnimationHost {
     player: Option<AnimationPlayer>,
     /// Why there is no player: the skeleton could not produce a bind pose.
@@ -1676,9 +1720,13 @@ impl Game for ToonLinkHost {
     }
 
     fn setup(renderer: &mut Renderer, shaders: ShaderAtlas) -> anyhow::Result<Self> {
-        let classic = ToonLink::setup(renderer, ShaderAtlas::init())?;
-        let modern = ToonLinkModern::setup(renderer, shaders)?;
-        let manifest = load_manifest(&converted_dir())?;
+        let dir = converted_dir();
+        let manifest = load_manifest(&dir)?;
+        // One upload of the mesh, drawn by whichever mode is selected.
+        let mesh = Rc::new(LinkMesh::load(renderer, &dir, &manifest)?);
+        let classic =
+            ToonLink::with_mesh(renderer, ShaderAtlas::init(), &dir, &manifest, mesh.clone())?;
+        let modern = ToonLinkModern::with_mesh(renderer, shaders, &dir, &manifest, mesh)?;
         let mut animation = AnimationHost::new(&manifest.skeleton, &catalog_path());
         // A mode that rejected its skin ignores every palette; playing a clip
         // into it would show a moving transport over a motionless model.
@@ -2133,7 +2181,7 @@ mod host_tests {
             applied
         }
 
-        /// The draw half: the palette either mode would upload this frame.
+        /// The draw half: the palette that either mode would upload this frame.
         fn palette(&mut self) -> Vec<Mat4> {
             self.host
                 .prepare_frame(&mut self.settings.animation)
@@ -2620,7 +2668,7 @@ mod host_tests {
     }
 
     /// A mode whose skin failed to load reports a static reason, and the host
-    /// disables playback rather than animating a palette the mode ignores.
+    /// disables playback rather than animating a palette that the mode ignores.
     /// The `SkinningBuffers` → `setup` link itself needs a renderer; this
     /// covers everything after it.
     #[test]

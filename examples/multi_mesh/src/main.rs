@@ -1,5 +1,5 @@
-//! Demonstrates the multi-draw queue, shared meshes, per-pipeline raster state
-//! and per-texture options.
+//! Demonstrates the multi-draw queue, a vertex buffer and index buffer shared
+//! by many pipelines, per-pipeline raster state and per-texture options.
 //!
 //! The foreground is the original multi-draw scene: three shapes concatenated
 //! into one mesh, each baked centered at the origin and placed by its own model
@@ -15,9 +15,9 @@
 //!
 //! NOTE the order of `DRAWS` is semantically load-bearing now, not incidental:
 //! the translucent panel must be queued after its backdrop, and the
-//! depth-write-off panel before the panel it fails to occlude. Reordering them
-//! silently destroys what they test. That is the same two-pass rule (opaque
-//! before translucent) the Link example will follow.
+//! depth-write-off panel before the panel that it fails to occlude. Reordering
+//! them silently destroys what they test. That is the same two-pass rule
+//! (opaque before translucent) that the Link example will follow.
 
 mod generated;
 
@@ -28,10 +28,10 @@ use glam::{Mat3, Mat4, Vec2, Vec3, Vec4};
 
 use mltrs::game::Game;
 use mltrs::renderer::{
-    BlendMode, CullMode, DrawError, DrawNode, FrameRenderer, MeshHandle, PreparedRenderGraph,
-    RasterState, RenderGraph, Renderer, ResourcePlanner, RgbaPixels, SamplerOptions,
-    TextureColorSpace, TextureFilter, TextureHandle, TextureOptions, TextureWrap,
-    UniformBufferHandle, draw_index_range,
+    BlendMode, CullMode, DrawError, DrawNode, FrameRenderer, IndexBufferHandle,
+    PreparedRenderGraph, RasterState, RenderGraph, Renderer, ResourcePlanner, RgbaPixels,
+    SamplerOptions, SingletonBufferHandle, SingletonSlot, TextureColorSpace, TextureFilter,
+    TextureHandle, TextureOptions, TextureWrap, UniformBufferHandle, draw_index_range,
 };
 
 use crate::generated::shader_atlas::ShaderAtlas;
@@ -93,8 +93,8 @@ const P_GRAY_UNORM: usize = 16;
 /// Panels are positioned in *view* space rather than world space, so the
 /// layout is immune to the camera's orbit, its downward tilt and the window's
 /// aspect ratio — and, sitting nearer than any shape, no panel is ever
-/// occluded. A panel you can only read for part of an orbit is a panel you
-/// cannot check.
+/// occluded. A panel that you can only read for part of an orbit is a panel
+/// that you cannot check.
 ///
 /// `pos` and `half` are both in units of the viewport's half-height, y up, so
 /// equal half extents look square and the whole layout scales together. The
@@ -287,7 +287,7 @@ fn pipeline_specs() -> Vec<PipelineSpec> {
 /// index counts into the shared mesh, and which pipeline draws each; each
 /// draw starts where the previous one ended (a running sum at queue time),
 /// so the ranges are contiguous and disjoint by construction. The order must
-/// match the order `build_mesh` appends geometry.
+/// match the order in which `build_mesh` appends geometry.
 const DRAWS: [(u32, usize); 18] = [
     (18, P_CUBE),       // cube faces 0-2 [0, 18)
     (18, P_CUBE),       // cube faces 3-5 [18, 36)  (the same pipeline, queued twice)
@@ -299,7 +299,7 @@ const DRAWS: [(u32, usize); 18] = [
     (6, P_BACKDROP),    // queued before the two panels drawn over it
     (6, P_ALPHA),
     (6, P_OPAQUE),
-    (6, P_DEPTH_WRITE_OFF), // queued before the panel it fails to occlude
+    (6, P_DEPTH_WRITE_OFF), // queued before the panel that it fails to occlude
     (6, P_DEPTH_WRITE_ON),
     (6, P_GRID_CLAMP_LINEAR),
     (6, P_GRID_REPEAT_LINEAR),
@@ -334,14 +334,14 @@ type MultiMeshFrame = [MultiMeshParamsData; DRAWS.len()];
 pub struct MultiMesh {
     start_time: Instant,
     graph: MultiMeshGraph,
-    #[allow(unused)]
-    mesh: MeshHandle<Vertex>,
     specs: Vec<PipelineSpec>,
     /// The graph bound these at build time; kept here for ownership.
     _textures: Vec<TextureHandle>,
-    /// The graph captured these buffers' slots at build time; the handles
-    /// stay here to keep the buffers alive.
+    // The graph captured these buffers' slots at build time; the handles
+    // stay here to keep the buffers alive.
     _params_buffers: Vec<UniformBufferHandle<MultiMeshParams>>,
+    _vertex_buffer: SingletonBufferHandle<Vertex>,
+    _index_buffer: IndexBufferHandle,
 }
 
 impl Game for MultiMesh {
@@ -361,13 +361,22 @@ impl Game for MultiMesh {
         // ties INDEX_COUNT (which DRAWS provably covers) to the actual mesh
         assert_eq!(indices.len(), INDEX_COUNT as usize);
 
-        // one shared mesh; every pipeline is pointed at it with .with_shared_mesh()
-        let mesh = renderer.create_mesh(&vertices, &indices)?;
+        // one shared vertex buffer and index buffer; every draw binds both
+        let vertex_buffer = renderer.create_singleton_buffer(&vertices)?;
+        let index_buffer = renderer.create_index_buffer(&indices, vertex_buffer.len())?;
+        let vertex_slot = SingletonSlot::from(&vertex_buffer);
 
         let textures = create_textures(renderer)?;
 
         let specs = pipeline_specs();
-        assert_eq!(specs.len(), DRAWS.iter().map(|(_, p)| p + 1).max().unwrap());
+        assert_eq!(
+            specs.len(),
+            DRAWS
+                .iter()
+                .map(|(_, pipeline)| pipeline + 1)
+                .max()
+                .unwrap()
+        );
 
         let mut pairs = vec![];
         for spec in &specs {
@@ -378,14 +387,13 @@ impl Game for MultiMesh {
             let pipeline_config = shaders
                 .multi_mesh
                 .pipeline_config(resources)
-                .with_shared_mesh(&mesh)
                 .with_raster_state(spec.raster);
             let pipeline = renderer.create_pipeline(pipeline_config)?;
             pairs.push((pipeline, params_buffer));
         }
 
         // One node per DRAWS entry, in declaration (= draw) order. The ranges
-        // come from the same running sum the queue-time code used.
+        // come from the same running sum used by the queue-time code.
         let ranges = draw_ranges();
         let node = |i: usize| {
             let (first_index, index_count, pipeline_index) = ranges[i];
@@ -393,6 +401,7 @@ impl Game for MultiMesh {
 
             draw_index_range(
                 pipeline,
+                &index_buffer,
                 params_buffer,
                 first_index,
                 index_count,
@@ -400,6 +409,7 @@ impl Game for MultiMesh {
                     texture: textures[specs[pipeline_index].texture]
                         .bindless_handle()
                         .into(),
+                    vertices: vertex_slot.addr(),
                 },
             )
         };
@@ -415,10 +425,11 @@ impl Game for MultiMesh {
         Ok(Self {
             start_time: Instant::now(),
             graph,
-            mesh,
             specs,
             _textures: textures,
             _params_buffers,
+            _vertex_buffer: vertex_buffer,
+            _index_buffer: index_buffer,
         })
     }
 
@@ -432,7 +443,7 @@ impl Game for MultiMesh {
 }
 
 /// Derives each draw's `(first_index, index_count, pipeline)` from `DRAWS`
-/// with the same running sum the queue-time code used, so the ranges stay
+/// with the same running sum used by the queue-time code, so the ranges stay
 /// contiguous, disjoint, and exactly cover `INDEX_COUNT`.
 fn draw_ranges() -> Vec<(u32, u32, usize)> {
     let mut next_first_index = 0;
@@ -686,6 +697,18 @@ fn build_mesh() -> (Vec<Vertex>, Vec<u32>) {
     (vertices, indices)
 }
 
+/// a std430 `Vertex`, whose float3 fields each pad to 16 bytes
+fn vertex(position: Vec3, normal: Vec3, uv0: Vec2) -> Vertex {
+    Vertex {
+        position,
+        _padding_0: [0; 4],
+        normal,
+        _padding_1: [0; 4],
+        uv0,
+        _padding_2: [0; 8],
+    }
+}
+
 /// quad [p0, p1, p2, p3] in CCW order viewed from outside, with matching UVs
 fn push_quad(
     vertices: &mut Vec<Vertex>,
@@ -696,11 +719,7 @@ fn push_quad(
 ) {
     let base = vertices.len() as u32;
     for (position, uv0) in corners.into_iter().zip(uvs) {
-        vertices.push(Vertex {
-            position,
-            normal,
-            uv0,
-        });
+        vertices.push(vertex(position, normal, uv0));
     }
     indices.extend([base, base + 1, base + 2, base, base + 2, base + 3]);
 }
@@ -711,16 +730,12 @@ fn push_triangle(vertices: &mut Vec<Vertex>, indices: &mut Vec<u32>, corners: [V
         .normalize();
     let base = vertices.len() as u32;
     for position in corners {
-        vertices.push(Vertex {
-            position,
-            normal,
-            uv0: Vec2::ZERO,
-        });
+        vertices.push(vertex(position, normal, Vec2::ZERO));
     }
     indices.extend([base, base + 1, base + 2]);
 }
 
-/// The unit quad every test panel is drawn from: centered at the origin in
+/// The unit quad that every test panel is drawn from: centered at the origin in
 /// the xy plane facing +Z, corners at +/-1, 6 indices. `panel_model` does the
 /// scaling and placing. `uv` spans the quad from its top-left to its
 /// bottom-right, so values outside [0, 1] reach the sampler unmodified.
@@ -847,21 +862,13 @@ fn build_disc(vertices: &mut Vec<Vertex>, indices: &mut Vec<u32>) {
     let normal = Vec3::Y;
 
     let base = vertices.len() as u32;
-    vertices.push(Vertex {
-        position: Vec3::ZERO,
-        normal,
-        uv0: Vec2::ZERO,
-    });
+    vertices.push(vertex(Vec3::ZERO, normal, Vec2::ZERO));
     // 19 rim vertices: rim 18 duplicates rim 0's position so wedge 17 doesn't
     // need to wrap around
     for i in 0..=WEDGES {
         let angle = i as f32 / WEDGES as f32 * std::f32::consts::TAU;
         let position = Vec3::new(angle.cos(), 0.0, angle.sin()) * RADIUS;
-        vertices.push(Vertex {
-            position,
-            normal,
-            uv0: Vec2::ZERO,
-        });
+        vertices.push(vertex(position, normal, Vec2::ZERO));
     }
 
     for i in 0..WEDGES {

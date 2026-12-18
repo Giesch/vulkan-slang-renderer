@@ -74,7 +74,7 @@ impl TryFrom<{{ def.tag_rust_type() }}> for {{ def.type_name }} {
 {%~ when None -%}
 {%- endmatch -%}
 pub struct {{ def.type_name }} {
-{%~ for field in def.fields +%}    pub {{ field.field_name }}: {{ field.type_name }},
+{%~ for field in def.fields +%}    pub {{ field.field_name }}: {{ field.field_type }},
 {% endfor -%}
 }
 {%- if def.gpu_write() +%}

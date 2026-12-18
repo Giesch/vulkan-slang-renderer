@@ -161,7 +161,11 @@ fn real_roc_codegen_gate() {
     let missing = compiled.join("basic_triangle.vert.spv");
     let saved = fs::read(&missing).unwrap();
     fs::remove_file(&missing).unwrap();
-    let missing_output = roc_test(roc, &generated, &consumer);
+    // Check `BasicTriangle.roc`, which imports the SPIR-V file without combining its bytes
+    // with a tag value. `ShaderAtlas.roc` puts those bytes in a record with a reflection
+    // value containing tags; when the file is missing, Roc crashes on that record instead
+    // of reporting the missing file: https://github.com/roc-lang/roc/issues/13676
+    let missing_output = roc_test(roc, &generated, &generated.join("BasicTriangle.roc"));
     fs::write(&missing, saved).unwrap();
     assert!(!missing_output.status.success());
     let missing_error = format!(

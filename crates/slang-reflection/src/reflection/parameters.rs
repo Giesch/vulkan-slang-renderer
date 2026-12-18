@@ -31,6 +31,7 @@ pub fn reflect_entry_points(
 
     for entry_point in program_layout.entry_points() {
         let entry_point_name = entry_point.name().unwrap().to_string();
+        let is_vertex_stage = entry_point.stage() == slang::Stage::Vertex;
 
         let mut params = vec![];
         for param in entry_point.parameters() {
@@ -41,6 +42,15 @@ pub fn reflect_entry_points(
             let type_layout = param.type_layout().unwrap();
 
             let entry_point_param_json = match type_layout.kind() {
+                slang::TypeKind::Struct if is_vertex_stage => {
+                    let type_name = type_layout.name().unwrap_or("<unnamed>");
+                    anyhow::bail!(vertex_struct_input_message(
+                        &parameter_name,
+                        type_name,
+                        &entry_point_name,
+                    ))
+                }
+
                 slang::TypeKind::Struct => {
                     let fields =
                         reflect_struct_fields(type_layout, program_layout, &mut Vec::new())?;
@@ -80,7 +90,7 @@ pub fn reflect_entry_points(
                     EntryPointParameter::Scalar(scalar_param)
                 }
 
-                k => todo!("type kind reflection not implemented: {k:?}"),
+                kind => todo!("type kind reflection not implemented: {kind:?}"),
             };
 
             params.push(entry_point_param_json);
@@ -109,7 +119,7 @@ pub fn reflect_entry_points(
 
     let (vertex_entry_point, fragment_entry_point) =
         match (vertex_entry_point, fragment_entry_point) {
-            (Some(v), Some(f)) => (v, f),
+            (Some(vertex), Some(fragment)) => (vertex, fragment),
             _ => anyhow::bail!("failed to load vertex and fragment entry points"),
         };
 
@@ -124,6 +134,24 @@ pub fn reflect_entry_points(
     };
 
     Ok(parameters)
+}
+
+/// The diagnostic for a varying struct parameter on a vertex entry point.
+/// Fixed-function vertex input is not supported; vertex data is pulled from a
+/// buffer device address instead.
+fn vertex_struct_input_message(
+    parameter_name: &str,
+    type_name: &str,
+    entry_point_name: &str,
+) -> String {
+    format!(
+        "vertex entry point '{entry_point_name}' takes the varying struct parameter \
+        '{parameter_name}' ({type_name}); vertex input structs are not supported. Accept \
+        `uint vertexId : SV_VertexID` instead, and pull the {type_name} through a \
+        `mltrs::ImmutableAddr<{type_name}>`, `mltrs::ReadAddr<{type_name}>`, or \
+        `mltrs::Addr<{type_name}>` field of a ParameterBlock or push constant block, \
+        indexed by vertexId"
+    )
 }
 
 /// Reflects the shader's global parameters: any number of `ParameterBlock<T>`
@@ -207,17 +235,16 @@ fn reflect_global_parameters(
 }
 
 /// An entry point parameter may only be a varying or a system value. Anything
-/// else is a binding that codegen never sees: it reads global parameters for
-/// `Resources`, and the *vertex* entry point's parameters for the vertex input
-/// type. Slang has two routes here, both silent:
+/// else is a binding that codegen can't see; it reads only global parameters
+/// for `Resources`. Slang has two routes here, both silent:
 ///
 /// - a `uniform` parameter becomes an implicit push constant range
 ///   (docs/user-guide/a2-01-spirv-target-specific.md). We require exactly one
 ///   push block struct declared as an annotated global parameter.
 /// - a parameter holding a resource becomes a *descriptor*, allocated a set of
 ///   its own by `add_entry_point_parameters` — which also displaces the
-///   `ParameterBlock`'s set index, so it corrupts the sets codegen does know
-///   about rather than merely adding one it doesn't.
+///   `ParameterBlock`'s set index, so it corrupts the sets that codegen does
+///   know about rather than merely adding one that it doesn't.
 fn reject_non_varying_entry_point_parameter(
     param: &slang::reflection::VariableLayout,
     parameter_name: &str,
@@ -232,17 +259,16 @@ fn reject_non_varying_entry_point_parameter(
             slang::ParameterCategory::Uniform | slang::ParameterCategory::PushConstantBuffer => {
                 anyhow::bail!(
                     "entry point parameter '{parameter_name}' on '{entry_point_name}': a uniform \
-                    entry point parameter is promoted to an implicit push constant range that no \
-                    generated code writes; declare a [[vk::push_constant]] ConstantBuffer<T> \
-                    global instead"
+                    entry point parameter is converted to an implicit push constant ignored by \
+                    generated code; use a single [[vk::push_constant]] ConstantBuffer<T> global \
+                    instead"
                 )
             }
 
             other => anyhow::bail!(
                 "entry point parameter '{parameter_name}' on '{entry_point_name}': a parameter \
-                bound as {other:?} is a descriptor that nothing binds, and it takes a descriptor \
-                set of its own — which shifts the set index of every ParameterBlock after it; \
-                declare it in a ParameterBlock<T> global instead"
+                in category {other:?} is left unbound and breaks other bindings; add it to a \
+                global ParameterBlock<T> instead"
             ),
         }
     }
@@ -297,7 +323,7 @@ fn reflect_struct_fields(
             let Some(binding) = binding.filter(Binding::occupies_bytes) else {
                 anyhow::bail!(
                     "enum field '{field_name}': enums are only supported in \
-                    uniform/pointee struct fields, not vertex inputs"
+                    uniform/pointee struct fields, not varying inputs"
                 );
             };
 
@@ -613,8 +639,8 @@ fn reflect_struct_fields(
 
 /// A slang type's declared full name, eg.
 /// `Ptr<Item, Access.Immutable, AddressSpace.Device, Std430DataLayout>` or
-/// `DescriptorHandle<Sampler2D<vector<float,4>>>`. This is the only place some
-/// type identities survive: a pointer's layout annotation and a descriptor
+/// `DescriptorHandle<Sampler2D<vector<float,4>>>`. This is the only place where
+/// some type identities survive: a pointer's layout annotation and a descriptor
 /// handle both vanish from the *layout* type.
 fn declared_full_name(ty: &slang::reflection::Type) -> String {
     ty.full_name()
@@ -623,10 +649,10 @@ fn declared_full_name(ty: &slang::reflection::Type) -> String {
 }
 
 /// Reflects a `DescriptorHandle<T>` field off its declared full name.
-/// This the only place the handle survives (see [`declared_full_name`]).
+/// This is the only place where the handle survives (see [`declared_full_name`]).
 ///
-/// `declared_name` is known to start with `DescriptorHandle<`; everything this
-/// function does is decide whether the rest of it is a shape the heap can serve.
+/// `declared_name` is known to start with `DescriptorHandle<`; this function
+/// only decides whether the rest of it is a shape that the heap can serve.
 fn reflect_handle_field(
     field_name: String,
     binding: Option<Binding>,
@@ -666,13 +692,14 @@ fn reflect_handle_field(
         );
     };
 
-    // A handle in a vertex-input position reflects as VaryingInput, and there is
-    // no vertex format for a descriptor index. Rejecting here rather than in the
-    // Vector arm is also what keeps the guard above ungated on the binding.
+    // A handle in a varying-input position reflects as VaryingInput, which
+    // occupies no bytes, so it has no field in the generated struct. Rejecting
+    // here rather than in the Vector arm is also what keeps the guard above
+    // ungated on the binding.
     let Some(binding) = binding.filter(Binding::occupies_bytes) else {
         anyhow::bail!(
             "handle field '{field_name}': texture handles are only supported in \
-            uniform/pointee struct fields, not vertex inputs"
+            uniform/pointee struct fields, not varying inputs"
         );
     };
 
@@ -685,7 +712,7 @@ fn reflect_handle_field(
 
 /// Only 16-byte vector elements (float4/int4/uint4) have stride == size in
 /// BOTH std140 and std430; every other element type would need stride-aware
-/// padding the codegen doesn't model (std140 rounds float[N]/float2[N]/
+/// padding that the codegen doesn't model (std140 rounds float[N]/float2[N]/
 /// float3[N] strides up to 16, and struct elements get struct-size rounding).
 fn validate_array_element(
     field_name: &str,
@@ -796,7 +823,7 @@ fn enum_tag_from_slang(scalar: slang::ScalarType, type_name: &str) -> anyhow::Re
         // A uint8_t/uint16_t tag lays out fine, but *reading* one makes slang
         // emit Int8/Int16 and UniformAndStorageBuffer{8,16}BitAccess. Those are
         // optional Vulkan feature bits, and requiring them would narrow the
-        // supported hardware for a tag width no shader here needs.
+        // supported hardware for a tag width that no shader here needs.
         slang::ScalarType::Uint8 | slang::ScalarType::Uint16 | slang::ScalarType::Int16 => {
             anyhow::bail!(
                 "enum '{type_name}' has a sub-32-bit tag type {scalar:?}; only uint \
@@ -864,7 +891,7 @@ pub fn reflect_compute_entry_point(
         // Compute entry point parameters are system values (SV_DispatchThreadID, etc.)
         // and don't need to be reflected for code generation — but they still have
         // to be walked, because a `uniform` parameter here is promoted to a push
-        // constant range that bypasses the annotated-global route codegen reads.
+        // constant range that bypasses the annotated-global route read by codegen.
         let params = vec![];
         for param in entry_point.parameters() {
             let parameter_name = param.name().unwrap().to_string();
