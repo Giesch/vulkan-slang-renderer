@@ -3,7 +3,7 @@
 
 use std::fmt;
 
-use mltrs_slang_reflection::json::{DescriptorHandleShape, PointerAccess, ScalarType};
+use mltrs_slang_reflection::json::{DescriptorHandleShape, EnumTagType, PointerAccess, ScalarType};
 
 /// The Rust name of a generated struct or enum definition.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -59,8 +59,13 @@ pub(super) enum GlamType {
 pub(super) enum GeneratedType {
     Scalar(Scalar),
     Glam(GlamType),
-    /// a generated struct or enum
-    Named(TypeId),
+    /// a generated struct
+    Struct(TypeId),
+    /// a generated enum carrying its scalar tag type
+    Enum {
+        name: TypeId,
+        tag: EnumTagType,
+    },
     Array {
         element: Box<GeneratedType>,
         length: usize,
@@ -76,8 +81,15 @@ pub(super) enum GeneratedType {
 }
 
 impl GeneratedType {
-    pub(super) fn named(name: impl Into<String>) -> Self {
-        Self::Named(TypeId::new(name))
+    pub(super) fn struct_type(name: impl Into<String>) -> Self {
+        Self::Struct(TypeId::new(name))
+    }
+
+    pub(super) fn enum_type(name: impl Into<String>, tag: EnumTagType) -> Self {
+        Self::Enum {
+            name: TypeId::new(name),
+            tag,
+        }
     }
 
     pub(super) fn array(element: GeneratedType, length: usize) -> Self {
@@ -103,7 +115,8 @@ impl GeneratedType {
 
     /// The GPU alignment of a source field of this type. Leaf types and the
     /// 16-byte vector arrays admitted by reflection align identically in std140
-    /// and std430; `Named` carries no layout metadata and falls back to 16.
+    /// and std430; `Struct` carries no layout metadata and falls back to 16,
+    /// while `Enum` aligns to its scalar tag width.
     pub(super) fn gpu_alignment(&self) -> usize {
         match self {
             Self::Scalar(Scalar::F32 | Scalar::I32 | Scalar::U32) => 4,
@@ -112,7 +125,8 @@ impl GeneratedType {
             // vec3 has 16-byte alignment in both std140 and std430
             Self::Glam(GlamType::Vec3) => 16,
             Self::Glam(GlamType::Vec4 | GlamType::IVec4 | GlamType::UVec4 | GlamType::Mat4) => 16,
-            Self::Named(_) => 16,
+            Self::Struct(_) => 16,
+            Self::Enum { tag, .. } => tag.size(),
             // std430 arrays use element alignment (and reflected arrays only
             // have 16-byte vector elements, so std140 agrees on those too)
             Self::Array { element, .. } => element.gpu_alignment(),
@@ -125,9 +139,9 @@ impl GeneratedType {
         }
     }
 
-    /// The alignment of the emitted Rust type, or None for generated structs and
-    /// enums: a struct's `#[repr(C, align(N))]` matches its GPU alignment by
-    /// construction, and an enum carries its tag alignment on the field.
+    /// The alignment of the emitted Rust type, or None for generated structs:
+    /// a struct's `#[repr(C, align(N))]` matches its GPU alignment by
+    /// construction, while an enum's `#[repr]` aligns to its scalar tag width.
     pub(super) fn rust_alignment(&self) -> Option<usize> {
         let alignment = match self {
             Self::Scalar(Scalar::F32) => std::mem::align_of::<f32>(),
@@ -144,7 +158,8 @@ impl GeneratedType {
             Self::Glam(GlamType::IVec4) => std::mem::align_of::<glam::IVec4>(),
             Self::Glam(GlamType::UVec4) => std::mem::align_of::<glam::UVec4>(),
             Self::Glam(GlamType::Mat4) => std::mem::align_of::<glam::Mat4>(),
-            Self::Named(_) => return None,
+            Self::Struct(_) => return None,
+            Self::Enum { tag, .. } => tag.size(),
             Self::Array { element, .. } => return element.rust_alignment(),
             // Addr<T> / ReadAddr<T> / ImmutableAddr<T> and BindlessHandle<T> are
             // repr(transparent) over u64 for every T
@@ -162,7 +177,7 @@ impl GeneratedType {
     /// fields, because the module defining that type imports its own field types.
     pub(super) fn dependency(&self) -> Option<&TypeId> {
         match self {
-            Self::Named(id) => Some(id),
+            Self::Struct(id) | Self::Enum { name: id, .. } => Some(id),
             Self::Array { element, .. } => element.dependency(),
             Self::Address { pointee, .. } => Some(pointee),
             Self::Scalar(_) | Self::Glam(_) | Self::BindlessHandle(_) | Self::BytePadding(_) => {
@@ -189,7 +204,7 @@ impl fmt::Display for GeneratedType {
                 GlamType::UVec4 => "glam::UVec4",
                 GlamType::Mat4 => "glam::Mat4",
             }),
-            Self::Named(id) => write!(formatter, "{id}"),
+            Self::Struct(id) | Self::Enum { name: id, .. } => write!(formatter, "{id}"),
             Self::Array { element, length } => write!(formatter, "[{element}; {length}]"),
             Self::Address { access, pointee } => {
                 let wrapper = match access {
@@ -224,13 +239,20 @@ mod tests {
             (GeneratedType::Scalar(Scalar::U64), "u64"),
             (GeneratedType::Glam(GlamType::Vec3), "glam::Vec3"),
             (GeneratedType::Glam(GlamType::Mat4), "glam::Mat4"),
-            (GeneratedType::named("Camera"), "Camera"),
+            (GeneratedType::struct_type("Camera"), "Camera"),
+            (
+                GeneratedType::enum_type("Mode", EnumTagType::Uint32),
+                "Mode",
+            ),
             (
                 GeneratedType::array(GeneratedType::Glam(GlamType::IVec4), 4),
                 "[glam::IVec4; 4]",
             ),
             (
-                GeneratedType::array(GeneratedType::array(GeneratedType::named("Inner"), 2), 3),
+                GeneratedType::array(
+                    GeneratedType::array(GeneratedType::struct_type("Inner"), 2),
+                    3,
+                ),
                 "[[Inner; 2]; 3]",
             ),
             (
@@ -284,7 +306,17 @@ mod tests {
             (GeneratedType::Glam(GlamType::IVec4), 16, Some(4)),
             (GeneratedType::Glam(GlamType::UVec4), 16, Some(4)),
             (GeneratedType::Glam(GlamType::Mat4), 16, Some(16)),
-            (GeneratedType::named("Inner"), 16, None),
+            (GeneratedType::struct_type("Inner"), 16, None),
+            (
+                GeneratedType::enum_type("Mode", EnumTagType::Uint32),
+                4,
+                Some(4),
+            ),
+            (
+                GeneratedType::enum_type("SignedMode", EnumTagType::Int32),
+                4,
+                Some(4),
+            ),
             (
                 GeneratedType::Address {
                     access: PointerAccess::Read,
@@ -347,7 +379,8 @@ mod tests {
                 GeneratedType::BindlessHandle(DescriptorHandleShape::Sampler2D),
                 true,
             ),
-            (GeneratedType::named("Vertex"), false),
+            (GeneratedType::struct_type("Vertex"), false),
+            (GeneratedType::enum_type("Mode", EnumTagType::Uint32), false),
             (GeneratedType::Scalar(Scalar::U64), false),
             (
                 GeneratedType::array(
@@ -370,11 +403,19 @@ mod tests {
     #[test]
     fn dependencies_are_the_directly_named_definition() {
         let skinning = TypeId::new("VertexSkinning");
+        let mode = TypeId::new("Mode");
         let cases = [
-            (GeneratedType::Named(skinning.clone()), Some(&skinning)),
+            (GeneratedType::Struct(skinning.clone()), Some(&skinning)),
+            (
+                GeneratedType::Enum {
+                    name: mode.clone(),
+                    tag: EnumTagType::Uint32,
+                },
+                Some(&mode),
+            ),
             (
                 GeneratedType::array(
-                    GeneratedType::array(GeneratedType::Named(skinning.clone()), 2),
+                    GeneratedType::array(GeneratedType::Struct(skinning.clone()), 2),
                     3,
                 ),
                 Some(&skinning),

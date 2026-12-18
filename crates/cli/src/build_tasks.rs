@@ -835,7 +835,7 @@ fn generate_std430_struct_fields(
         gen_field.size = Some(field_size);
 
         // Track max alignment for struct alignment calculation
-        let field_align = field_alignment(&gen_field);
+        let field_align = gen_field.field_type.gpu_alignment();
         max_alignment = max_alignment.max(field_align);
 
         // Insert padding if needed
@@ -1053,7 +1053,7 @@ fn gather_struct_defs(
 
             Some(GeneratedStructFieldDefinition::new(
                 struct_field.field_name.to_snake_case(),
-                GeneratedType::named(type_name),
+                GeneratedType::struct_type(type_name),
             ))
         }
 
@@ -1114,13 +1114,12 @@ fn gather_struct_defs(
         StructField::Enum(enum_field) => {
             try_add_enum_def(&mut defs.enum_defs, &enum_field.enum_type);
 
-            // A slang enum is laid out as its tag type, whose alignment equals
-            // its size. A `Named` field type doesn't record the tag, so the
-            // alignment travels with the field.
-            Some(GeneratedStructFieldDefinition::new_with_align(
+            Some(GeneratedStructFieldDefinition::new(
                 enum_field.field_name.to_snake_case(),
-                GeneratedType::named(enum_field.enum_type.type_name.clone()),
-                enum_field.enum_type.tag_type.size(),
+                GeneratedType::enum_type(
+                    enum_field.enum_type.type_name.clone(),
+                    enum_field.enum_type.tag_type,
+                ),
             ))
         }
     }
@@ -1395,10 +1394,6 @@ struct GeneratedStructFieldDefinition {
     offset: Option<usize>,
     /// reflected size within the GPU struct; None when offset is None
     size: Option<usize>,
-    /// explicit alignment when `field_type` can't supply it (generated enums,
-    /// whose scalar tag sets both GPU and `#[repr]` Rust alignment). None means
-    /// "derive it from `field_type`".
-    rust_align: Option<usize>,
 }
 
 impl GeneratedStructFieldDefinition {
@@ -1408,17 +1403,6 @@ impl GeneratedStructFieldDefinition {
             field_type,
             offset: None,
             size: None,
-            rust_align: None,
-        }
-    }
-
-    fn new_with_align(field_name: String, field_type: GeneratedType, rust_align: usize) -> Self {
-        Self {
-            field_name,
-            field_type,
-            offset: None,
-            size: None,
-            rust_align: Some(rust_align),
         }
     }
 
@@ -1428,7 +1412,6 @@ impl GeneratedStructFieldDefinition {
             field_type: GeneratedType::BytePadding(size),
             offset: None,
             size: None,
-            rust_align: None,
         }
     }
 
@@ -1472,7 +1455,8 @@ fn classify_graph_field(field: &GeneratedStructFieldDefinition) -> GraphFieldCla
         },
         GeneratedType::Scalar(_)
         | GeneratedType::Glam(_)
-        | GeneratedType::Named(_)
+        | GeneratedType::Struct(_)
+        | GeneratedType::Enum { .. }
         | GeneratedType::Array { .. } => return GraphFieldClass::Data,
     };
 
@@ -1614,7 +1598,7 @@ fn nests_graph_resource(field_type: &GeneratedType, resource_bearing: &BTreeSet<
     }
 
     match element {
-        GeneratedType::Named(id) => resource_bearing.contains(id.as_str()),
+        GeneratedType::Struct(id) => resource_bearing.contains(id.as_str()),
         _ => false,
     }
 }
@@ -1701,15 +1685,6 @@ fn assert_no_occupied_bytes_dropped(source_field: &StructField) {
     );
 }
 
-/// Returns the GPU alignment of a generated field, preferring any explicit
-/// alignment carried by the field. A generated enum is a `Named` type, which
-/// doesn't record its tag width and would otherwise fall back to 16.
-fn field_alignment(field: &GeneratedStructFieldDefinition) -> usize {
-    field
-        .rust_align
-        .unwrap_or_else(|| field.field_type.gpu_alignment())
-}
-
 /// Rounds up to the next multiple of alignment
 fn align_to(offset: usize, alignment: usize) -> usize {
     offset.div_ceil(alignment) * alignment
@@ -1719,13 +1694,7 @@ fn align_to(offset: usize, alignment: usize) -> usize {
 /// cannot be reproduced with a #[repr(C)] field of that type — unreachable under
 /// std140/std430, so it means a non-std GPU layout leaked into codegen.
 fn check_rust_placeable(gen_field: &GeneratedStructFieldDefinition, expected_offset: usize) {
-    // an explicit alignment wins: a generated enum is `Named`, for which
-    // `rust_alignment()` returns `None` and would otherwise skip the check
-    let alignment = gen_field
-        .rust_align
-        .or_else(|| gen_field.field_type.rust_alignment());
-
-    if let Some(align) = alignment
+    if let Some(align) = gen_field.field_type.rust_alignment()
         && !expected_offset.is_multiple_of(align)
     {
         panic!(
@@ -1899,11 +1868,7 @@ fn mark_readable_structs(defs: &mut GeneratedTypeDefs) {
     // Match the runtime GPURead codecs. A packed Vec3 field is decoded
     // from exactly 12 bytes; Vec3 arrays remain excluded because their std430
     // element stride is 16 bytes.
-    let mut readable_named: HashSet<String> = defs
-        .enum_defs
-        .iter()
-        .map(|def| def.type_name.clone())
-        .collect();
+    let mut readable_structs: HashSet<String> = HashSet::new();
     loop {
         let mut changed = false;
         for def in &mut defs.struct_defs {
@@ -1918,10 +1883,10 @@ fn mark_readable_structs(defs: &mut GeneratedTypeDefs) {
             let all_fields_readable = def
                 .fields
                 .iter()
-                .all(|field| field_is_readable(field, size, &readable_named));
+                .all(|field| field_is_readable(field, size, &readable_structs));
             if all_fields_readable {
                 def.gpu_read = true;
-                readable_named.insert(def.type_name.clone());
+                readable_structs.insert(def.type_name.clone());
                 changed = true;
             }
         }
@@ -1937,7 +1902,7 @@ fn mark_readable_structs(defs: &mut GeneratedTypeDefs) {
 fn field_is_readable(
     field: &GeneratedStructFieldDefinition,
     struct_size: usize,
-    readable_named: &HashSet<String>,
+    readable_structs: &HashSet<String>,
 ) -> bool {
     if field.is_padding() {
         return true;
@@ -1962,7 +1927,7 @@ fn field_is_readable(
     }
 
     match field.field_type.innermost_element() {
-        GeneratedType::Scalar(_) => true,
+        GeneratedType::Scalar(_) | GeneratedType::Enum { .. } => true,
         GeneratedType::Glam(glam_type) => match glam_type {
             GlamType::Vec2
             | GlamType::Vec4
@@ -1971,7 +1936,7 @@ fn field_is_readable(
             | GlamType::Mat4 => true,
             GlamType::Vec3 => false,
         },
-        GeneratedType::Named(id) => readable_named.contains(id.as_str()),
+        GeneratedType::Struct(id) => readable_structs.contains(id.as_str()),
         GeneratedType::Address { .. }
         | GeneratedType::BindlessHandle(_)
         | GeneratedType::BytePadding(_) => false,
@@ -2319,8 +2284,12 @@ mod tests {
         });
     }
 
-    fn named(name: &str) -> GeneratedType {
-        GeneratedType::named(name)
+    fn struct_type(name: &str) -> GeneratedType {
+        GeneratedType::struct_type(name)
+    }
+
+    fn enum_type(name: &str) -> GeneratedType {
+        GeneratedType::enum_type(name, EnumTagType::Uint32)
     }
 
     fn address(access: PointerAccess, pointee: &str) -> GeneratedType {
@@ -2397,7 +2366,7 @@ mod tests {
                 "Scene",
                 &[
                     ("camera", address(PointerAccess::Immutable, "Camera")),
-                    ("lights", GeneratedType::array(named("Light"), 4)),
+                    ("lights", GeneratedType::array(struct_type("Light"), 4)),
                     ("skins", address(PointerAccess::Immutable, "LightSkin")),
                 ],
             )],
@@ -2457,7 +2426,7 @@ mod tests {
 
         for field_type in [
             address(PointerAccess::Immutable, "VertexSkinning"),
-            GeneratedType::array(named("VertexSkinning"), 2),
+            GeneratedType::array(struct_type("VertexSkinning"), 2),
         ] {
             let local = vec![graph_test_def("Params", &[("skins", field_type.clone())])];
             let imports = local_shader_imports("skinned", local, &shared_index).unwrap();
@@ -2474,7 +2443,10 @@ mod tests {
         let shared_index = shared_test_index(&[("view", view)]);
         let local = vec![graph_test_def(
             "Params",
-            &[("mode", named("DebugView")), ("camera", named("Camera"))],
+            &[
+                ("mode", enum_type("DebugView")),
+                ("camera", struct_type("Camera")),
+            ],
         )];
 
         let imports = local_shader_imports("debug", local, &shared_index).unwrap();
@@ -2490,13 +2462,16 @@ mod tests {
         };
         let shared_index = shared_test_index(&[("common", common)]);
         let shader_a = vec![
-            graph_test_def("Params", &[("inner", named("Inner"))]),
+            graph_test_def("Params", &[("inner", struct_type("Inner"))]),
             graph_test_def("Inner", &[("value", f32_type())]),
         ];
         let shader_b = vec![
             graph_test_def(
                 "Params",
-                &[("inner", named("Inner")), ("common", named("Common"))],
+                &[
+                    ("inner", struct_type("Inner")),
+                    ("common", struct_type("Common")),
+                ],
             ),
             graph_test_def("Inner", &[("image", sampled_handle())]),
         ];
@@ -2511,7 +2486,7 @@ mod tests {
     #[test]
     fn shader_imports_reject_a_definition_no_visible_module_defines() {
         let shared_index = shared_test_index(&[]);
-        let local = vec![graph_test_def("Params", &[("inner", named("Inner"))])];
+        let local = vec![graph_test_def("Params", &[("inner", struct_type("Inner"))])];
 
         let error = local_shader_imports("lonely", local, &shared_index).unwrap_err();
 
@@ -2607,7 +2582,7 @@ mod tests {
         let type_to_module = HashMap::from([("Shared".to_string(), "foo".to_string())]);
         let mut defs = GeneratedTypeDefs {
             struct_defs: vec![
-                graph_test_def("Params", &[("shared", named("Shared"))]),
+                graph_test_def("Params", &[("shared", struct_type("Shared"))]),
                 graph_test_def("Shared", &[("value", f32_type())]),
             ],
             enum_defs: vec![],
@@ -2640,11 +2615,11 @@ mod tests {
     #[test]
     fn graph_analysis_keeps_shader_local_names_separate() {
         let shader_a = [
-            graph_test_def("Params", &[("nested", named("Local"))]),
+            graph_test_def("Params", &[("nested", struct_type("Local"))]),
             graph_test_def("Local", &[("value", f32_type())]),
         ];
         let shader_b = [
-            graph_test_def("Params", &[("nested", named("Local"))]),
+            graph_test_def("Params", &[("nested", struct_type("Local"))]),
             graph_test_def("Local", &[("image", sampled_handle())]),
         ];
         assert_eq!(graph_test_split(&shader_a, &["Params"]).unwrap().len(), 1);
@@ -2655,8 +2630,8 @@ mod tests {
     #[test]
     fn graph_nested_resources_are_transitive_and_order_independent() {
         let mut defs = vec![
-            graph_test_def("Params", &[("outer", named("Outer"))]),
-            graph_test_def("Outer", &[("inner", named("Inner"))]),
+            graph_test_def("Params", &[("outer", struct_type("Outer"))]),
+            graph_test_def("Outer", &[("inner", struct_type("Inner"))]),
             graph_test_def("Inner", &[("image", sampled_handle())]),
         ];
         for _ in 0..2 {
@@ -2672,7 +2647,7 @@ mod tests {
     #[test]
     fn graph_resource_arrays_cannot_escape_into_frame_data() {
         for ty in [
-            GeneratedType::array(GeneratedType::array(named("Inner"), 2), 3),
+            GeneratedType::array(GeneratedType::array(struct_type("Inner"), 2), 3),
             GeneratedType::array(sampled_handle(), 2),
             GeneratedType::array(address(PointerAccess::ReadWrite, "Plain"), 2),
         ] {
@@ -2711,7 +2686,10 @@ mod tests {
         let mut defs = vec![
             graph_test_def(
                 "Params",
-                &[("nested", named("Inner")), ("image", sampled_handle())],
+                &[
+                    ("nested", struct_type("Inner")),
+                    ("image", sampled_handle()),
+                ],
             ),
             graph_test_def("Inner", &[("image", sampled_handle())]),
             graph_test_def("ParamsBindings", &[]),
@@ -2758,7 +2736,7 @@ mod tests {
     #[test]
     fn graph_nested_resource_returns_a_source_qualified_error() {
         let defs = vec![
-            graph_test_def("Params", &[("nested", named("Inner"))]),
+            graph_test_def("Params", &[("nested", struct_type("Inner"))]),
             graph_test_def("Inner", &[("image", sampled_handle())]),
         ];
         let data = ComputeShaderData {
@@ -2958,12 +2936,13 @@ mod tests {
     fn readback_excludes_resource_types_transitively() {
         let mut defs = GeneratedTypeDefs::default();
         for (name, ty) in [
-            ("Outer", named("Nested")),
+            ("Outer", struct_type("Nested")),
             ("Nested", address(PointerAccess::ReadWrite, "Data")),
             ("Handle", sampled_handle()),
-            ("Unknown", named("Unsupported")),
+            ("Unknown", struct_type("Unsupported")),
             ("Data", GeneratedType::Scalar(generated_type::Scalar::U32)),
-            ("DataOuter", named("Data")),
+            ("DataOuter", struct_type("Data")),
+            ("EnumOuter", enum_type("Mode")),
         ] {
             let mut field = GeneratedStructFieldDefinition::new("value".into(), ty);
             field.offset = Some(0);
@@ -2984,7 +2963,7 @@ mod tests {
             .filter(|def| def.gpu_read)
             .map(|def| def.type_name.as_str())
             .collect();
-        assert_eq!(readable, ["Data", "DataOuter"]);
+        assert_eq!(readable, ["Data", "DataOuter", "EnumOuter"]);
     }
 
     #[test]
@@ -2992,7 +2971,7 @@ mod tests {
         let mut defs = GeneratedTypeDefs::default();
         let vec3 = || GeneratedType::Glam(GlamType::Vec3);
         for (name, ty, field_size, size) in [
-            ("Outer", named("Float3"), 16, 16),
+            ("Outer", struct_type("Float3"), 16, 16),
             ("Array", GeneratedType::array(vec3(), 2), 32, 32),
             ("Float3", vec3(), 12, 16),
             // a Vec3 field whose reflected extent includes its trailing pad
@@ -3060,23 +3039,10 @@ mod tests {
         );
     }
 
-    /// A generated enum is a `Named` type, whose fallback GPU alignment is 16;
-    /// its tag alignment must come from the field instead.
-    #[test]
-    fn explicit_field_alignment_takes_precedence() {
-        let enum_field =
-            GeneratedStructFieldDefinition::new_with_align("mode".into(), named("Mode"), 4);
-        let struct_field = GeneratedStructFieldDefinition::new("inner".into(), named("Inner"));
-
-        assert_eq!(field_alignment(&enum_field), 4);
-        assert_eq!(field_alignment(&struct_field), 16);
-    }
-
     #[test]
     #[should_panic(expected = "field 'mode' has reflected offset 6")]
-    fn rust_placement_checks_explicit_enum_alignment() {
-        let enum_field =
-            GeneratedStructFieldDefinition::new_with_align("mode".into(), named("Mode"), 4);
+    fn rust_placement_checks_enum_tag_alignment() {
+        let enum_field = GeneratedStructFieldDefinition::new("mode".into(), enum_type("Mode"));
 
         check_rust_placeable(&enum_field, 6);
     }
