@@ -735,7 +735,7 @@ fn draws() -> Fixture {
             "whole",
             graphics,
             uniform,
-            DrawCall::WholeIndexed { indices },
+            DrawCall::IndexFullRange { indices },
         ),
         fixture.draw(
             "range",
