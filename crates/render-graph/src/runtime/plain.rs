@@ -867,7 +867,7 @@ impl<I: IndexedIndirectArgs> FramePlanner<'_, I> {
         let index_buffer_index = |id: BufferId| buffers[id.0 as usize].index;
         let draw_call = match &draw.call {
             DrawCall::VertexCount(vertex_count) => DrawCallConfig::VertexCount(*vertex_count),
-            DrawCall::WholeIndexed { indices } => {
+            DrawCall::IndexFullRange { indices } => {
                 let index_buffer = index_buffer_index(*indices);
                 DrawCallConfig::Indexed {
                     index_buffer,
