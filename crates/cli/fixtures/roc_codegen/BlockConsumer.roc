@@ -21,6 +21,12 @@ import VertexPullingFloat3
 
 BlockConsumer := {}
 
+## The provenance a resource planner would record; these bindings are built
+## by hand.
+provenance = { name: "test", digest: [] }
+
+declared = |id| { id, provenance }
+
 ## Little-endian F32 bytes.
 one = [0, 0, 128, 63]
 
@@ -170,7 +176,7 @@ block_params = {
 	tails: PointerAddress.(33),
 }
 
-tails_target = { buffer: 2, slot: Current, offset: 64 }
+tails_target = { buffer: declared(2), slot: Current, offset: 64 }
 
 block_params_data : RocBlocks.BlockParamsData
 block_params_data = { offset: position, scale: color3, bias: 0.5 }
@@ -185,14 +191,14 @@ expect
 expect valid_layout(RocBlocks.BlockParams.schema)
 expect
 	(RocBlocks.BlockParams.schema.extract_bindings)({
-		pairs: ImmutableBufferBinding.new({ buffer: 1, slot: Current, offset: 0 }),
-		tex: SampledTexBinding.new(Imported(4)),
+		pairs: ImmutableBufferBinding.new({ buffer: declared(1), slot: Current, offset: 0 }),
+		tex: SampledTexBinding.new(ReadPrevious(declared(4))),
 		tails: ImmutableBufferBinding.new(tails_target).as_read(),
 	})
 		== [
-			(0, Buffer({ buffer: 1, slot: Current, offset: 0 }, Read)),
-			(1, SampledTex(Imported(4))),
-			(2, Buffer({ buffer: 2, slot: Current, offset: 64 }, Read)),
+			(0, Buffer({ buffer: declared(1), slot: Current, offset: 0 }, Read)),
+			(1, SampledTex(ReadPrevious(declared(4)))),
+			(2, Buffer({ buffer: declared(2), slot: Current, offset: 64 }, Read)),
 		]
 
 # A mixed std430 push block: a pointer and a storage handle, then tail-packed
@@ -217,12 +223,12 @@ expect
 expect valid_layout(push_schema)
 expect
 	(push_schema.extract_bindings)({
-		wides: BufferBinding.new({ buffer: 3, slot: Current, offset: 32 }),
-		target: StorageTexBinding.new(Write(6)),
+		wides: BufferBinding.new({ buffer: declared(3), slot: Current, offset: 32 }),
+		target: StorageTexBinding.new(Write(declared(6))),
 	})
 		== [
-			(0, Buffer({ buffer: 3, slot: Current, offset: 32 }, Mutate)),
-			(1, StorageTex(Write(6))),
+			(0, Buffer({ buffer: declared(3), slot: Current, offset: 32 }, Mutate)),
+			(1, StorageTex(Write(declared(6)))),
 		]
 
 # A pointer-only block has no data.
@@ -248,7 +254,7 @@ sim_params = {
 	delta_time: 0.5,
 }
 
-previous_particles = { buffer: 0, slot: Previous, offset: 0 }
+previous_particles = { buffer: declared(0), slot: Previous, offset: 0 }
 
 expect
 	assemble(Particles.SimParams.schema, half, [7, 8]) == sim_params.to_bytes()
@@ -256,11 +262,11 @@ expect valid_layout(Particles.SimParams.schema)
 expect
 	(Particles.SimParams.schema.extract_bindings)({
 		particles_in: BufferBinding.new(previous_particles).as_read(),
-		particles_out: BufferBinding.new({ buffer: 0, slot: Current, offset: 0 }),
+		particles_out: BufferBinding.new({ buffer: declared(0), slot: Current, offset: 0 }),
 	})
 		== [
-			(0, Buffer({ buffer: 0, slot: Previous, offset: 0 }, Read)),
-			(1, Buffer({ buffer: 0, slot: Current, offset: 0 }, Mutate)),
+			(0, Buffer({ buffer: declared(0), slot: Previous, offset: 0 }, Read)),
+			(1, Buffer({ buffer: declared(0), slot: Current, offset: 0 }, Mutate)),
 		]
 
 matrices : Mltrs.MvpMatrices
@@ -280,35 +286,35 @@ expect valid_layout(BasicTriangle.TriangleParams.schema)
 
 # Widening keeps the buffer target and reads through it.
 expect
-	BufferBinding.new({ buffer: 5, slot: Current, offset: 0 }).as_read().erase()
-		== ReadBufferBinding.new({ buffer: 5, slot: Current, offset: 0 }).erase()
+	BufferBinding.new({ buffer: declared(5), slot: Current, offset: 0 }).as_read().erase()
+		== ReadBufferBinding.new({ buffer: declared(5), slot: Current, offset: 0 }).erase()
 
 # Each shader descriptor carries its parameter block's `uniform_spec` and
 # unifies only with a `UniformSlot` of that block's `(data, bindings)` types.
 expect
 	graphics_slot(
 		RocBlocks.shader,
-		UniformSlot.new(9, RocBlocks.params.schema),
+		UniformSlot.new(9, RocBlocks.params.schema, provenance),
 	)
 		== 9
 expect RocBlocks.shader.uniform_spec.parameter_name == "params"
-expect graphics_slot(RocTint.shader, UniformSlot.new(5, RocTint.tint.schema)) == 5
+expect graphics_slot(RocTint.shader, UniformSlot.new(5, RocTint.tint.schema, provenance)) == 5
 expect
 	indirect_slot(
 		VertexPullingFloat3.shader,
-		UniformSlot.new(2, VertexPullingFloat3.params.schema),
+		UniformSlot.new(2, VertexPullingFloat3.params.schema, provenance),
 	)
 		== 2
 expect
 	compute_slot(
 		Particles.shader,
-		UniformSlot.new(4, Particles.sim_params.schema),
+		UniformSlot.new(4, Particles.sim_params.schema, provenance),
 	)
 		== 4
 expect
 	graphics_slot(
 		BasicTriangle.shader,
-		UniformSlot.new(0, BasicTriangle.params.schema),
+		UniformSlot.new(0, BasicTriangle.params.schema, provenance),
 	)
 		== 0
 expect Particles.shader.workgroup_size == { x: 256, y: 1, z: 1 }
