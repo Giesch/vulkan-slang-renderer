@@ -6,6 +6,8 @@ import mltrs;
 import ray_march_camera;
 import gpu_picking_common;
 
+// Picking pipelines bind no descriptor textures or storage images; a picking
+// shader that samples a texture must use a bindless Sampler2D.Handle field.
 ParameterBlock<GpuPickingIdParams> params;
 
 struct GpuPickingIdParams {

@@ -6,8 +6,8 @@ pub type PreparedRenderGraph<N> = mltrs_render_graph::PreparedRenderGraph<N, sup
 use super::index_buffer::IndexBufferHandle;
 use super::pipeline::PipelineIndex;
 use super::pipeline::{
-    Compute, Graphics, GraphicsIndirect, NoPush as RendererNoPush, PickingPipelineHandle,
-    PipelineHandle, PushBlock as RendererPushBlock,
+    Compute, DynamicPush, Graphics, GraphicsIndirect, NoPush as RendererNoPush,
+    PickingPipelineHandle, PipelineHandle, PushBlock as RendererPushBlock,
 };
 use super::storage_buffer::{
     CpuUpdatedBufferHandle, GpuUpdatedBufferHandle, ImmutableBufferHandle, SingletonBufferHandle,
@@ -20,27 +20,45 @@ impl<T> From<&UniformBufferHandle<T>> for UniformSlot<T> {
     }
 }
 
+// slots take the handle's stride, not `size_of::<T>()`: a `BufferBytes`
+// buffer's element size is only known at runtime
 impl<T> From<&CpuUpdatedBufferHandle<T>> for CpuUpdatedSlot<T> {
     fn from(handle: &CpuUpdatedBufferHandle<T>) -> Self {
-        Self::from_backend(handle.index(), handle.len())
+        Self::from_backend_with_element_size(
+            handle.index(),
+            handle.len(),
+            handle.element_stride() as usize,
+        )
     }
 }
 
 impl<T> From<&GpuUpdatedBufferHandle<T>> for GpuUpdatedSlot<T> {
     fn from(handle: &GpuUpdatedBufferHandle<T>) -> Self {
-        Self::from_backend(handle.index())
+        Self::from_backend_with_element_size(
+            handle.index(),
+            handle.len(),
+            handle.element_stride() as usize,
+        )
     }
 }
 
 impl<T> From<&ImmutableBufferHandle<T>> for ImmutableSlot<T> {
     fn from(handle: &ImmutableBufferHandle<T>) -> Self {
-        Self::from_backend(handle.index(), handle.len())
+        Self::from_backend_with_element_size(
+            handle.index(),
+            handle.len(),
+            handle.element_stride() as usize,
+        )
     }
 }
 
 impl<T> From<&SingletonBufferHandle<T>> for SingletonSlot<T> {
     fn from(handle: &SingletonBufferHandle<T>) -> Self {
-        Self::from_backend(handle.index(), handle.len())
+        Self::from_backend_with_element_size(
+            handle.index(),
+            handle.len(),
+            handle.element_stride() as usize,
+        )
     }
 }
 
@@ -51,7 +69,9 @@ impl From<&IndexBufferHandle> for IndexBufferSlot {
 }
 
 // Each renderer pipeline kind lowers to the graph key of the same family, so
-// a draw node cannot name a pipeline of another kind.
+// a draw node cannot name a pipeline of another kind. A `DynamicPush` handle
+// lowers only to a `DynamicPush` key, which `PlainPipeline` accepts and the
+// typed graph and `DynDrawNode` constructors do not.
 macro_rules! renderer_pipeline_adapters {
     ($(($kind:ty, $key:ident)),+ $(,)?) => {$(
         impl From<&PipelineHandle<$kind, RendererNoPush>> for $key<NoPush> {
@@ -64,6 +84,12 @@ macro_rules! renderer_pipeline_adapters {
             From<&PipelineHandle<$kind, RendererPushBlock<B>>> for $key<PushBlock<B>>
         {
             fn from(handle: &PipelineHandle<$kind, RendererPushBlock<B>>) -> Self {
+                Self::new(handle.index().raw())
+            }
+        }
+
+        impl From<&PipelineHandle<$kind, DynamicPush>> for $key<DynamicPush> {
+            fn from(handle: &PipelineHandle<$kind, DynamicPush>) -> Self {
                 Self::new(handle.index().raw())
             }
         }
