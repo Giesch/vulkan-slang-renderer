@@ -1646,6 +1646,31 @@ const _: () = assert!(core::mem::size_of::<RenderGraphDescDrawDesc>() == 80, "Re
 #[cfg(target_pointer_width = "32")]
 const _: () = assert!(core::mem::align_of::<RenderGraphDescDrawDesc>() == 4, "RenderGraphDescDrawDesc alignment mismatch");
 
+/// Element type for RenderGraphDesc.IndexFullRangeCall
+#[cfg(target_pointer_width = "32")]
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct RenderGraphDescIndexFullRangeCall {
+    pub indices: u32,
+}
+
+/// Element type for RenderGraphDesc.IndexFullRangeCall
+#[cfg(not(target_pointer_width = "32"))]
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct RenderGraphDescIndexFullRangeCall {
+    pub indices: u32,
+}
+
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(core::mem::size_of::<RenderGraphDescIndexFullRangeCall>() == 4, "RenderGraphDescIndexFullRangeCall size mismatch");
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(core::mem::align_of::<RenderGraphDescIndexFullRangeCall>() == 4, "RenderGraphDescIndexFullRangeCall alignment mismatch");
+#[cfg(target_pointer_width = "32")]
+const _: () = assert!(core::mem::size_of::<RenderGraphDescIndexFullRangeCall>() == 4, "RenderGraphDescIndexFullRangeCall size mismatch");
+#[cfg(target_pointer_width = "32")]
+const _: () = assert!(core::mem::align_of::<RenderGraphDescIndexFullRangeCall>() == 4, "RenderGraphDescIndexFullRangeCall alignment mismatch");
+
 /// Element type for RenderGraphDesc.IndexRangeCall
 #[cfg(target_pointer_width = "32")]
 #[repr(C)]
@@ -1703,31 +1728,6 @@ const _: () = assert!(core::mem::align_of::<RenderGraphDescIndexedIndirectCall>(
 const _: () = assert!(core::mem::size_of::<RenderGraphDescIndexedIndirectCall>() == 28, "RenderGraphDescIndexedIndirectCall size mismatch");
 #[cfg(target_pointer_width = "32")]
 const _: () = assert!(core::mem::align_of::<RenderGraphDescIndexedIndirectCall>() == 4, "RenderGraphDescIndexedIndirectCall alignment mismatch");
-
-/// Element type for RenderGraphDesc.WholeIndexedCall
-#[cfg(target_pointer_width = "32")]
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct RenderGraphDescWholeIndexedCall {
-    pub indices: u32,
-}
-
-/// Element type for RenderGraphDesc.WholeIndexedCall
-#[cfg(not(target_pointer_width = "32"))]
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct RenderGraphDescWholeIndexedCall {
-    pub indices: u32,
-}
-
-#[cfg(target_pointer_width = "64")]
-const _: () = assert!(core::mem::size_of::<RenderGraphDescWholeIndexedCall>() == 4, "RenderGraphDescWholeIndexedCall size mismatch");
-#[cfg(target_pointer_width = "64")]
-const _: () = assert!(core::mem::align_of::<RenderGraphDescWholeIndexedCall>() == 4, "RenderGraphDescWholeIndexedCall alignment mismatch");
-#[cfg(target_pointer_width = "32")]
-const _: () = assert!(core::mem::size_of::<RenderGraphDescWholeIndexedCall>() == 4, "RenderGraphDescWholeIndexedCall size mismatch");
-#[cfg(target_pointer_width = "32")]
-const _: () = assert!(core::mem::align_of::<RenderGraphDescWholeIndexedCall>() == 4, "RenderGraphDescWholeIndexedCall alignment mismatch");
 
 /// Element type for RenderGraphDesc.OffscreenTargets
 #[cfg(target_pointer_width = "32")]
@@ -3929,19 +3929,19 @@ const _: () = assert!(core::mem::align_of::<RenderGraphDescTexAccess>() == 1, "R
 #[repr(u8)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RenderGraphDescDrawCallTag {
-    IndexRange = 0,
-    IndexedIndirect = 1,
-    VertexCount = 2,
-    WholeIndexed = 3,
+    IndexFullRange = 0,
+    IndexRange = 1,
+    IndexedIndirect = 2,
+    VertexCount = 3,
 }
 
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub union RenderGraphDescDrawCallPayload {
+    pub index_full_range: core::mem::ManuallyDrop<RenderGraphDescIndexFullRangeCall>,
     pub index_range: core::mem::ManuallyDrop<RenderGraphDescIndexRangeCall>,
     pub indexed_indirect: core::mem::ManuallyDrop<RenderGraphDescIndexedIndirectCall>,
     pub vertex_count: core::mem::ManuallyDrop<u32>,
-    pub whole_indexed: core::mem::ManuallyDrop<RenderGraphDescWholeIndexedCall>,
 }
 
 #[cfg(target_pointer_width = "32")]
@@ -3969,6 +3969,42 @@ pub struct RenderGraphDescDrawCall {
 }
 
 impl RenderGraphDescDrawCall {
+    /// Borrow the `IndexFullRange` payload without creating another owner.
+    ///
+    /// # Safety
+    /// `self.tag` must be `RenderGraphDescDrawCallTag::IndexFullRange` and the payload must still be initialized.
+    #[cfg(target_pointer_width = "32")]
+    pub unsafe fn borrow_payload_index_full_range_unchecked(&self) -> &RenderGraphDescIndexFullRangeCall {
+        unsafe { &*(self.payload.as_ptr() as *const RenderGraphDescIndexFullRangeCall) }
+    }
+
+    /// Borrow the `IndexFullRange` payload without creating another owner.
+    ///
+    /// # Safety
+    /// `self.tag` must be `RenderGraphDescDrawCallTag::IndexFullRange` and the payload must still be initialized.
+    #[cfg(not(target_pointer_width = "32"))]
+    pub unsafe fn borrow_payload_index_full_range_unchecked(&self) -> &RenderGraphDescIndexFullRangeCall {
+        unsafe { &*(&self.payload.index_full_range as *const core::mem::ManuallyDrop<RenderGraphDescIndexFullRangeCall> as *const RenderGraphDescIndexFullRangeCall) }
+    }
+
+    /// Move the `IndexFullRange` payload out of one owned tag-union shell.
+    ///
+    /// # Safety
+    /// `self.tag` must be `RenderGraphDescDrawCallTag::IndexFullRange`. After this call, `self` is logically uninitialized and must not be read or destroyed.
+    #[cfg(target_pointer_width = "32")]
+    pub unsafe fn take_payload_index_full_range_unchecked(&mut self) -> RenderGraphDescIndexFullRangeCall {
+        unsafe { core::ptr::read(self.payload.as_ptr() as *const RenderGraphDescIndexFullRangeCall) }
+    }
+
+    /// Move the `IndexFullRange` payload out of one owned tag-union shell.
+    ///
+    /// # Safety
+    /// `self.tag` must be `RenderGraphDescDrawCallTag::IndexFullRange`. After this call, `self` is logically uninitialized and must not be read or destroyed.
+    #[cfg(not(target_pointer_width = "32"))]
+    pub unsafe fn take_payload_index_full_range_unchecked(&mut self) -> RenderGraphDescIndexFullRangeCall {
+        unsafe { core::mem::ManuallyDrop::take(&mut self.payload.index_full_range) }
+    }
+
     /// Borrow the `IndexRange` payload without creating another owner.
     ///
     /// # Safety
@@ -4075,42 +4111,6 @@ impl RenderGraphDescDrawCall {
     #[cfg(not(target_pointer_width = "32"))]
     pub unsafe fn take_payload_vertex_count_unchecked(&mut self) -> u32 {
         unsafe { core::mem::ManuallyDrop::take(&mut self.payload.vertex_count) }
-    }
-
-    /// Borrow the `WholeIndexed` payload without creating another owner.
-    ///
-    /// # Safety
-    /// `self.tag` must be `RenderGraphDescDrawCallTag::WholeIndexed` and the payload must still be initialized.
-    #[cfg(target_pointer_width = "32")]
-    pub unsafe fn borrow_payload_whole_indexed_unchecked(&self) -> &RenderGraphDescWholeIndexedCall {
-        unsafe { &*(self.payload.as_ptr() as *const RenderGraphDescWholeIndexedCall) }
-    }
-
-    /// Borrow the `WholeIndexed` payload without creating another owner.
-    ///
-    /// # Safety
-    /// `self.tag` must be `RenderGraphDescDrawCallTag::WholeIndexed` and the payload must still be initialized.
-    #[cfg(not(target_pointer_width = "32"))]
-    pub unsafe fn borrow_payload_whole_indexed_unchecked(&self) -> &RenderGraphDescWholeIndexedCall {
-        unsafe { &*(&self.payload.whole_indexed as *const core::mem::ManuallyDrop<RenderGraphDescWholeIndexedCall> as *const RenderGraphDescWholeIndexedCall) }
-    }
-
-    /// Move the `WholeIndexed` payload out of one owned tag-union shell.
-    ///
-    /// # Safety
-    /// `self.tag` must be `RenderGraphDescDrawCallTag::WholeIndexed`. After this call, `self` is logically uninitialized and must not be read or destroyed.
-    #[cfg(target_pointer_width = "32")]
-    pub unsafe fn take_payload_whole_indexed_unchecked(&mut self) -> RenderGraphDescWholeIndexedCall {
-        unsafe { core::ptr::read(self.payload.as_ptr() as *const RenderGraphDescWholeIndexedCall) }
-    }
-
-    /// Move the `WholeIndexed` payload out of one owned tag-union shell.
-    ///
-    /// # Safety
-    /// `self.tag` must be `RenderGraphDescDrawCallTag::WholeIndexed`. After this call, `self` is logically uninitialized and must not be read or destroyed.
-    #[cfg(not(target_pointer_width = "32"))]
-    pub unsafe fn take_payload_whole_indexed_unchecked(&mut self) -> RenderGraphDescWholeIndexedCall {
-        unsafe { core::mem::ManuallyDrop::take(&mut self.payload.whole_indexed) }
     }
 
 }
@@ -5382,9 +5382,9 @@ pub type RenderGraphDescResourceRefBuf = RenderGraphDescBufferRef;
 pub type RenderGraphDescResourceRefTex = RenderGraphDescTexAccess;
 pub type RenderGraphDescGroupSourceFixed = RenderGraphDescGroupCount;
 pub type RenderGraphDescRasterDescDraws = RenderGraphDescDrawDesc;
+pub type RenderGraphDescDrawCallIndexFullRange = RenderGraphDescIndexFullRangeCall;
 pub type RenderGraphDescDrawCallIndexRange = RenderGraphDescIndexRangeCall;
 pub type RenderGraphDescDrawCallIndexedIndirect = RenderGraphDescIndexedIndirectCall;
-pub type RenderGraphDescDrawCallWholeIndexed = RenderGraphDescWholeIndexedCall;
 pub type RenderGraphDescRasterTargetsOffscreen = RenderGraphDescOffscreenTargets;
 pub type RenderGraphDescRepeatPassBody = RenderGraphDescLeafPass;
 pub type RenderGraphDescRepeatPassBodyPayload = RenderGraphDescLeafPassPayload;
@@ -6506,6 +6506,10 @@ impl RenderGraphDescDrawCall {
         let mut value = self;
         let _ = roc_host;
         match value.tag {
+            RenderGraphDescDrawCallTag::IndexFullRange => {
+                let payload = unsafe { value.take_payload_index_full_range_unchecked() };
+                unsafe { payload.decref(roc_host); }
+            },
             RenderGraphDescDrawCallTag::IndexRange => {
                 let payload = unsafe { value.take_payload_index_range_unchecked() };
                 unsafe { payload.decref(roc_host); }
@@ -6515,10 +6519,6 @@ impl RenderGraphDescDrawCall {
                 unsafe { payload.decref(roc_host); }
             },
             RenderGraphDescDrawCallTag::VertexCount => {},
-            RenderGraphDescDrawCallTag::WholeIndexed => {
-                let payload = unsafe { value.take_payload_whole_indexed_unchecked() };
-                unsafe { payload.decref(roc_host); }
-            },
         }
     }
 
@@ -6531,6 +6531,10 @@ impl RenderGraphDescDrawCall {
         let value = self;
         let _ = amount;
         match value.tag {
+            RenderGraphDescDrawCallTag::IndexFullRange => {
+                let payload = unsafe { core::ptr::read(value.borrow_payload_index_full_range_unchecked()) };
+                unsafe { payload.incref(amount); }
+            },
             RenderGraphDescDrawCallTag::IndexRange => {
                 let payload = unsafe { core::ptr::read(value.borrow_payload_index_range_unchecked()) };
                 unsafe { payload.incref(amount); }
@@ -6540,10 +6544,6 @@ impl RenderGraphDescDrawCall {
                 unsafe { payload.incref(amount); }
             },
             RenderGraphDescDrawCallTag::VertexCount => {},
-            RenderGraphDescDrawCallTag::WholeIndexed => {
-                let payload = unsafe { core::ptr::read(value.borrow_payload_whole_indexed_unchecked()) };
-                unsafe { payload.incref(amount); }
-            },
         }
     }
 }
@@ -6552,6 +6552,37 @@ pub struct RenderGraphDescDrawCallRelease;
 
 unsafe impl RocRelease<RenderGraphDescDrawCall> for RenderGraphDescDrawCallRelease {
     unsafe fn release(value: RenderGraphDescDrawCall, roc_host: &RocHost) {
+        unsafe { value.decref(roc_host); }
+    }
+}
+
+impl RenderGraphDescIndexFullRangeCall {
+    /// Recursively decrement Roc-owned fields.
+    ///
+    /// # Safety
+    /// `self` must own one live Roc reference for each refcounted field.
+    pub unsafe fn decref(self, roc_host: &RocHost) {
+        let value = self;
+        let _ = value;
+        let _ = roc_host;
+    }
+
+    /// Increment Roc-owned fields.
+    ///
+    /// # Safety
+    /// `self` must point at live Roc allocations. The retained references must
+    /// be balanced by later decrefs.
+    pub unsafe fn incref(self, amount: isize) {
+        let value = self;
+        let _ = value;
+        let _ = amount;
+    }
+}
+
+pub struct RenderGraphDescIndexFullRangeCallRelease;
+
+unsafe impl RocRelease<RenderGraphDescIndexFullRangeCall> for RenderGraphDescIndexFullRangeCallRelease {
+    unsafe fn release(value: RenderGraphDescIndexFullRangeCall, roc_host: &RocHost) {
         unsafe { value.decref(roc_host); }
     }
 }
@@ -6612,37 +6643,6 @@ pub struct RenderGraphDescIndexedIndirectCallRelease;
 
 unsafe impl RocRelease<RenderGraphDescIndexedIndirectCall> for RenderGraphDescIndexedIndirectCallRelease {
     unsafe fn release(value: RenderGraphDescIndexedIndirectCall, roc_host: &RocHost) {
-        unsafe { value.decref(roc_host); }
-    }
-}
-
-impl RenderGraphDescWholeIndexedCall {
-    /// Recursively decrement Roc-owned fields.
-    ///
-    /// # Safety
-    /// `self` must own one live Roc reference for each refcounted field.
-    pub unsafe fn decref(self, roc_host: &RocHost) {
-        let value = self;
-        let _ = value;
-        let _ = roc_host;
-    }
-
-    /// Increment Roc-owned fields.
-    ///
-    /// # Safety
-    /// `self` must point at live Roc allocations. The retained references must
-    /// be balanced by later decrefs.
-    pub unsafe fn incref(self, amount: isize) {
-        let value = self;
-        let _ = value;
-        let _ = amount;
-    }
-}
-
-pub struct RenderGraphDescWholeIndexedCallRelease;
-
-unsafe impl RocRelease<RenderGraphDescWholeIndexedCall> for RenderGraphDescWholeIndexedCallRelease {
-    unsafe fn release(value: RenderGraphDescWholeIndexedCall, roc_host: &RocHost) {
         unsafe { value.decref(roc_host); }
     }
 }
