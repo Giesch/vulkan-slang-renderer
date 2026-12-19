@@ -467,7 +467,7 @@ fn copy_draw(draw: &RenderGraphDescDrawDesc) -> DrawDesc {
         }
         RenderGraphDescDrawCallTag::WholeIndexed => {
             let whole = unsafe { draw.call.borrow_payload_whole_indexed_unchecked() };
-            DrawCall::WholeIndexed {
+            DrawCall::IndexFullRange {
                 indices: BufferId(whole.indices),
             }
         }
