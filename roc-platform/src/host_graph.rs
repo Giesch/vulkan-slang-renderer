@@ -465,10 +465,10 @@ fn copy_draw(draw: &RenderGraphDescDrawDesc) -> DrawDesc {
         RenderGraphDescDrawCallTag::VertexCount => {
             DrawCall::VertexCount(unsafe { *draw.call.borrow_payload_vertex_count_unchecked() })
         }
-        RenderGraphDescDrawCallTag::WholeIndexed => {
-            let whole = unsafe { draw.call.borrow_payload_whole_indexed_unchecked() };
-            DrawCall::WholeIndexed {
-                indices: BufferId(whole.indices),
+        RenderGraphDescDrawCallTag::IndexFullRange => {
+            let full_range = unsafe { draw.call.borrow_payload_index_full_range_unchecked() };
+            DrawCall::IndexFullRange {
+                indices: BufferId(full_range.indices),
             }
         }
         RenderGraphDescDrawCallTag::IndexRange => {
