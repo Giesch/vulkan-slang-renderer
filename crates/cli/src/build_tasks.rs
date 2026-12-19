@@ -4374,12 +4374,12 @@ struct Second {
 
 [shader("vertex")]
 float4 vertMain(uint id: SV_VertexID) : SV_Position {
-    return float4(one.a, two.b, 0.0, 1.0);
+    return float4(one.a, 0.0, 0.0, 1.0);
 }
 
 [shader("fragment")]
 float4 fragMain() : SV_Target {
-    return float4(1.0);
+    return float4(two.b, 0.0, 0.0, 1.0);
 }
 "#;
         let message = reflect_rejected_shader("two_push_blocks", source);
