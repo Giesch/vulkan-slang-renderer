@@ -1,3 +1,5 @@
+set dotenv-load
+
 # Recipes for the viking_room example, invoked from the repo root as
 # `just viking_room <recipe>` (the root justfile declares this dir as a module).
 #

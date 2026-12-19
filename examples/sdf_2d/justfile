@@ -1,3 +1,5 @@
+set dotenv-load
+
 # Recipes for the sdf_2d example, invoked from the repo root as
 # `just sdf_2d <recipe>` (the root justfile declares this dir as a module).
 #

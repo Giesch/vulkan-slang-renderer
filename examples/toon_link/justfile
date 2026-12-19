@@ -1,3 +1,5 @@
+set dotenv-load
+
 # Recipes for the toon_link example, invoked from the repo root as
 # `just toon_link <recipe>` (the root justfile declares this dir as a module).
 #

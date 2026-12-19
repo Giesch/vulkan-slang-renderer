@@ -1,3 +1,5 @@
+set dotenv-load
+
 # list this example's recipes
 _default:
     @ just --list --unsorted
