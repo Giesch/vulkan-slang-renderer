@@ -439,7 +439,7 @@ expect
 						Raster({
 							name: "main",
 							raster_targets: Main,
-							draws: [{ name: "draw0", pipeline: 0, uniform: 0, call: WholeIndexed({ indices: 1 }), push: None }],
+							draws: [{ name: "draw0", pipeline: 0, uniform: 0, call: IndexFullRange({ indices: 1 }), push: None }],
 						}),
 					),
 				]
