@@ -90,7 +90,7 @@ RenderGraph(frame) :: {
 	draw_indexed = |pipeline, indices, params, bindings|
 		command(
 			pipeline.pipeline_ref(),
-			WholeIndexed(indices.buffer_ref()),
+			IndexFullRange(indices.buffer_ref()),
 			params,
 			bindings,
 			None,
@@ -100,7 +100,7 @@ RenderGraph(frame) :: {
 	draw_indexed_with_push = |pipeline, indices, params, bindings, push|
 		command(
 			pipeline.pipeline_ref(),
-			WholeIndexed(indices.buffer_ref()),
+			IndexFullRange(indices.buffer_ref()),
 			params,
 			bindings,
 			Some(push_use(pipeline.push_spec(), push)),

@@ -35,7 +35,7 @@ RenderGraphLower := {}.{
 	CommandCall : [
 		Dispatch({ x : U32, y : U32, z : U32 }),
 		VertexCount(U32),
-		WholeIndexed(ResourcePlanner.BufferRef),
+		IndexFullRange(ResourcePlanner.BufferRef),
 		IndexRange({ indices : ResourcePlanner.BufferRef, first_index : U32, index_count : U32 }),
 		IndexedIndirect({ indices : ResourcePlanner.BufferRef, args : ResourcePlanner.BufferRef, first_command : U32, draw_count : U32 }),
 	]
@@ -530,7 +530,7 @@ lower_draw_call = |state, call|
 	match call {
 		Dispatch(_) => (state, VertexCount(0))
 		VertexCount(count) => (state, VertexCount(count))
-		WholeIndexed(indices) => (check_buffer_ref(state, indices), WholeIndexed({ indices: indices.id }))
+		IndexFullRange(indices) => (check_buffer_ref(state, indices), IndexFullRange({ indices: indices.id }))
 		IndexRange({ indices, first_index, index_count }) =>
 			(check_buffer_ref(state, indices), IndexRange({ indices: indices.id, first_index, index_count }))
 

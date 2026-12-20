@@ -335,14 +335,14 @@ RenderGraphDesc := {}.{
 
 	DrawCall := [
 		VertexCount(U32),
-		WholeIndexed(WholeIndexedCall),
+		IndexFullRange(IndexFullRangeCall),
 		IndexRange(IndexRangeCall),
 		IndexedIndirect(IndexedIndirectCall),
 	].{
 		is_eq : _
 	}
 
-	WholeIndexedCall := { indices : BufferId }.{
+	IndexFullRangeCall := { indices : BufferId }.{
 		is_eq : _
 	}
 
@@ -359,7 +359,7 @@ RenderGraphDesc := {}.{
 	index_buffer = |call|
 		match call {
 			VertexCount(_) => None
-			WholeIndexed({ indices }) => Some(indices)
+			IndexFullRange({ indices }) => Some(indices)
 			IndexRange({ indices, .. }) => Some(indices)
 			IndexedIndirect({ indices, .. }) => Some(indices)
 		}
