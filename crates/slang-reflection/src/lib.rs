@@ -1,6 +1,8 @@
 use std::collections::HashMap;
 use std::ffi::CString;
+use std::path::Path;
 
+use anyhow::Context;
 use shader_slang as slang;
 
 pub mod json;
@@ -211,9 +213,9 @@ pub fn prepare_reflected_shader_with_optimization(
 
 pub fn dev_compile_slang_shaders(
     source_file_name: &str,
-    search_path: &std::path::Path,
+    search_path: &Path,
 ) -> anyhow::Result<ReflectedShader> {
-    prepare_reflected_shader(source_file_name, search_path.to_str().unwrap())
+    prepare_reflected_shader(source_file_name, utf8_search_path(search_path)?)
 }
 
 pub fn prepare_reflected_compute_shader(
@@ -306,9 +308,20 @@ pub fn prepare_reflected_compute_shader_with_optimization(
 
 pub fn dev_compile_slang_compute_shaders(
     source_file_name: &str,
-    search_path: &std::path::Path,
+    search_path: &Path,
 ) -> anyhow::Result<ReflectedComputeShader> {
-    prepare_reflected_compute_shader(source_file_name, search_path.to_str().unwrap())
+    prepare_reflected_compute_shader(source_file_name, utf8_search_path(search_path)?)
+}
+
+/// The compiler API takes search paths as `&str`, so reject non-UTF-8 paths
+/// here before creating a Slang session.
+fn utf8_search_path(search_path: &Path) -> anyhow::Result<&str> {
+    search_path.to_str().with_context(|| {
+        format!(
+            "shader search path is not valid UTF-8: {}",
+            search_path.display()
+        )
+    })
 }
 
 pub fn reflect_shared_module_types(
@@ -433,6 +446,47 @@ fn compile_shader(
         stage,
         shader_bytecode,
     })
+}
+
+#[cfg(all(test, unix))]
+mod dev_compile_search_path_tests {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    use super::*;
+
+    fn non_utf8_search_path() -> &'static Path {
+        Path::new(OsStr::from_bytes(b"shaders/\xFFsource"))
+    }
+
+    /// Asserts that the error mentions UTF-8 and includes the offending path.
+    fn assert_non_utf8_error(error: anyhow::Error) {
+        let message = format!("{error:#}");
+        let path = non_utf8_search_path().display().to_string();
+        assert!(
+            message.contains("UTF-8") && message.contains(&path),
+            "{message}"
+        );
+    }
+
+    #[test]
+    fn dev_compile_slang_shaders_rejects_non_utf8_search_path() {
+        let result = dev_compile_slang_shaders("missing.shader.slang", non_utf8_search_path());
+        let Err(error) = result else {
+            panic!("expected a non-UTF-8 search path error");
+        };
+        assert_non_utf8_error(error);
+    }
+
+    #[test]
+    fn dev_compile_slang_compute_shaders_rejects_non_utf8_search_path() {
+        let result =
+            dev_compile_slang_compute_shaders("missing.shader.slang", non_utf8_search_path());
+        let Err(error) = result else {
+            panic!("expected a non-UTF-8 search path error");
+        };
+        assert_non_utf8_error(error);
+    }
 }
 
 #[cfg(test)]
