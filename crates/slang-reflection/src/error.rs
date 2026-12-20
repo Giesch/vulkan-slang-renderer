@@ -9,6 +9,7 @@
 //! message mentions are stored as their `Debug` text.
 
 use std::fmt;
+use std::path::PathBuf;
 
 use shader_slang as slang;
 
@@ -93,6 +94,14 @@ impl<T> SlangResultExt<T> for slang::Result<T> {
             SlangError::new(operation, error)
         })
     }
+}
+
+/// A shader search path that cannot be represented as UTF-8, which Slang's
+/// compiler interface requires.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("shader search path is not valid UTF-8: {}", path.display())]
+pub struct NonUtf8ShaderSearchPath {
+    pub path: PathBuf,
 }
 
 /// An entry point's stage is not vertex, fragment or compute.
@@ -479,9 +488,10 @@ pub type ReflectionErrors = (
 /// Failures compiling one entry point to SPIR-V.
 pub type CompileShaderErrors = (SlangError, std::ffi::NulError, UnsupportedShaderStage);
 
-/// Failures of the `prepare_reflected_*` / `dev_compile_*` functions:
-/// [`CompileShaderErrors`] plus [`ReflectionErrors`].
+/// Failures of the `prepare_reflected_*` and `dev_compile_*` functions:
+/// [`NonUtf8ShaderSearchPath`], [`CompileShaderErrors`], and [`ReflectionErrors`].
 pub type PrepareShaderErrors = (
+    NonUtf8ShaderSearchPath,
     SlangError,
     std::ffi::NulError,
     UnsupportedShaderStage,
