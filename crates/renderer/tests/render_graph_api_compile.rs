@@ -299,6 +299,80 @@ const CASES: &[Case] = &[
             snippets: &["PipelineConfig<'_, Graphics>", "GraphicsIndirect"],
         },
     },
+    // The builder's shader witness fixes the draw-call kind, so `build`
+    // cannot relabel an indirect shader as `Graphics`.
+    Case {
+        bin: "negative_builder_relabels_draw_kind",
+        file: "builder_relabels_draw_kind.rs",
+        expectation: Expectation::Fails {
+            code: "E0308",
+            snippets: &[
+                "PipelineConfig<'_, Graphics>",
+                "PipelineConfig<'_, GraphicsIndirect>",
+            ],
+        },
+    },
+    // The builder's shader witness fixes the push slot, so `build` cannot
+    // drop a push block.
+    Case {
+        bin: "negative_builder_relabels_push_slot",
+        file: "builder_relabels_push_slot.rs",
+        expectation: Expectation::Fails {
+            code: "E0308",
+            snippets: &["ComputePipelineConfig<'_>", "PushBlock<"],
+        },
+    },
+    // A `DynamicPush` handle converts into a `PlainPipeline` binding.
+    Case {
+        bin: "positive_dynamic_push_plain_pipeline",
+        file: "dynamic_push_plain_pipeline.rs",
+        expectation: Expectation::Compiles,
+    },
+    // `PushSlot` is sealed, so downstream crates cannot add a push slot.
+    Case {
+        bin: "negative_external_push_slot_impl",
+        file: "external_push_slot_impl.rs",
+        expectation: Expectation::Fails {
+            code: "E0277",
+            snippets: &["ExternalPush", "Sealed", "PushSlot"],
+        },
+    },
+    // A picking pipeline takes only a `NoPush` config.
+    Case {
+        bin: "negative_dynamic_push_in_picking",
+        file: "dynamic_push_in_picking.rs",
+        expectation: Expectation::Fails {
+            code: "E0308",
+            snippets: &["PipelineConfig<'_, Graphics>", "DynamicPush"],
+        },
+    },
+    // A typed graph node needs a typed push slot.
+    Case {
+        bin: "negative_dynamic_push_in_typed_graph",
+        file: "dynamic_push_in_typed_graph.rs",
+        expectation: Expectation::Fails {
+            code: "E0277",
+            snippets: &["DynamicPush", "GraphPipelinePush"],
+        },
+    },
+    // `DynDrawNode` takes only `NoPush` keys.
+    Case {
+        bin: "negative_dynamic_push_in_dyn_draw_node",
+        file: "dynamic_push_in_dyn_draw_node.rs",
+        expectation: Expectation::Fails {
+            code: "E0277",
+            snippets: &["GraphicsPipelineKey", "DynamicPush"],
+        },
+    },
+    // Direct `FrameRenderer` draws take typed push slots.
+    Case {
+        bin: "negative_dynamic_push_in_frame_renderer",
+        file: "dynamic_push_in_frame_renderer.rs",
+        expectation: Expectation::Fails {
+            code: "E0308",
+            snippets: &["PipelineHandle<Graphics>", "DynamicPush"],
+        },
+    },
     // An indirect pipeline has no direct graphics key, so it cannot drive
     // `draw_indexed`.
     Case {
@@ -306,7 +380,13 @@ const CASES: &[Case] = &[
         file: "graphics_key_from_indirect_handle.rs",
         expectation: Expectation::Fails {
             code: "E0277",
-            snippets: &["GraphicsPipelineKey", "PipelineHandle<GraphicsIndirect>"],
+            // rustc qualifies the marker's path, because plain-data
+            // `PipelineKind` has variants of the same names
+            snippets: &[
+                "GraphicsPipelineKey",
+                "PipelineHandle<",
+                "GraphicsIndirect>",
+            ],
         },
     },
     // Index buffer handles have private fields, so a caller cannot forge one
