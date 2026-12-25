@@ -6,6 +6,8 @@
 //!
 //! Textures are never freed.
 
+use std::mem::DropGuard;
+
 use ash::vk;
 
 use super::texture::Texture;
@@ -78,6 +80,9 @@ impl DescriptorHeap {
             .bindings(&bindings)
             .push_next(&mut binding_flags_info);
         let layout = unsafe { device.create_descriptor_set_layout(&layout_info, None)? };
+        let layout = DropGuard::new(layout, |layout| unsafe {
+            device.destroy_descriptor_set_layout(layout, None);
+        });
 
         let pool_sizes = [
             vk::DescriptorPoolSize::default()
@@ -92,16 +97,20 @@ impl DescriptorHeap {
             .pool_sizes(&pool_sizes)
             .max_sets(1);
         let pool = unsafe { device.create_descriptor_pool(&pool_info, None)? };
+        // declared after `layout`, so on early return the pool is destroyed first
+        let pool = DropGuard::new(pool, |pool| unsafe {
+            device.destroy_descriptor_pool(pool, None);
+        });
 
-        let set_layouts = [layout];
+        let set_layouts = [*layout];
         let alloc_info = vk::DescriptorSetAllocateInfo::default()
-            .descriptor_pool(pool)
+            .descriptor_pool(*pool)
             .set_layouts(&set_layouts);
         let set = unsafe { device.allocate_descriptor_sets(&alloc_info)?[0] };
 
         Ok(Self {
-            layout,
-            pool,
+            layout: DropGuard::dismiss(layout),
+            pool: DropGuard::dismiss(pool),
             set,
             next_texture_slot: 0,
             next_storage_image_slot: 0,

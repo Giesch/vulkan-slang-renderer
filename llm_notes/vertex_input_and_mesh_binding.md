@@ -18,7 +18,7 @@ The baseline inspected was `roc-graphs/runtime-shaders` at `f9b4de5`, with
 later consumers inspected through `roc-graphs/graph-set-example` at `8ac67e8`.
 Recheck branch tips and stack state before implementation. This note describes
 a proposed change, not the current API. Track the immediate debt in
-[tech_debt.md, entry 20](tech_debt.md#20-remove-the-placeholder-vertexdescription-implementation-on-vertexbytes).
+[tech_debt.md, entry 20](tech_debt.md#20-remove-the-placeholder-vertexdescription-implementation-on-vertexbytes--done).
 
 ## Problem and existing behavior
 
