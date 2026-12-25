@@ -1012,6 +1012,11 @@ memset: ret
 mkdir: ret
 
 .balign 8
+.globl mkdirat
+.type mkdirat, @function
+mkdirat: ret
+
+.balign 8
 .globl mkfifo
 .type mkfifo, @function
 mkfifo: ret
@@ -1554,6 +1559,11 @@ remove: ret
 .globl rename
 .type rename, @function
 rename: ret
+
+.balign 8
+.globl renameat
+.type renameat, @function
+renameat: ret
 
 .balign 8
 .globl rmdir
