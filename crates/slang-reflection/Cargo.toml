@@ -2,6 +2,7 @@
 name = "mltrs-slang-reflection"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 publish = false
 
 [lints]
