@@ -6,6 +6,7 @@ use std::collections::BTreeSet;
 use std::ffi::{CStr, CString, c_char};
 use std::fs::File;
 use std::io::BufReader;
+use std::mem::DropGuard;
 use std::path::{Path, PathBuf};
 
 use ash::vk;
@@ -86,6 +87,9 @@ use picking::PickingResources;
 
 mod descriptor_heap;
 use descriptor_heap::DescriptorHeap;
+
+#[cfg(test)]
+mod failure_cleanup_tests;
 
 /// the Vulkan API version required by the renderer and used to create the instance
 const VULKAN_API_VERSION: u32 = vk::API_VERSION_1_3;
@@ -1458,13 +1462,21 @@ impl Renderer {
             );
         }
 
+        let device = &self.device;
         let picking_pipeline_layout = ShaderPipelineLayout::create_from_atlas(
-            &self.device,
+            device,
             self.descriptor_heap.layout(),
             &*picking_config.shader,
             self.hot_reload_source_dir.as_deref(),
         )
         .widen()?;
+        let picking_pipeline_layout = DropGuard::new(picking_pipeline_layout, |layout| unsafe {
+            destroy_pipeline_layout_objects(
+                device,
+                layout.pipeline_layout,
+                &layout.descriptor_set_layouts,
+            );
+        });
 
         // picking renders ids into a uint target with no depth attachment, so
         // blending is meaningless and the depth-stencil state is ignored
@@ -1476,7 +1488,7 @@ impl Renderer {
             ..Default::default()
         };
         let picking_pipeline = create_graphics_pipeline(
-            &self.device,
+            device,
             picking::PICKING_FORMAT,
             None, // no depth attachment for picking
             vk::SampleCountFlags::TYPE_1,
@@ -1484,10 +1496,15 @@ impl Renderer {
             &picking_raster_state,
         )
         .union()?;
+        let picking_pipeline = DropGuard::new(picking_pipeline, |pipeline| unsafe {
+            device.destroy_pipeline(pipeline, None);
+        });
 
         let layout_bindings = picking_config.shader.layout_bindings();
-        let descriptor_pool =
-            create_descriptor_pool(&self.device, &picking_pipeline_layout).union()?;
+        let descriptor_pool = create_descriptor_pool(device, &picking_pipeline_layout).union()?;
+        let descriptor_pool = DropGuard::new(descriptor_pool, |pool| unsafe {
+            device.destroy_descriptor_pool(pool, None);
+        });
 
         let uniform_buffers_in_layout_frame_order: Vec<&[RawUniformBuffer; MAX_FRAMES_IN_FLIGHT]> =
             picking_config
@@ -1502,8 +1519,8 @@ impl Renderer {
             .map(|entry| entry.0)
             .collect();
         let descriptor_sets = create_descriptor_sets(
-            &self.device,
-            descriptor_pool,
+            device,
+            *descriptor_pool,
             &set_layouts,
             &uniform_buffers_in_layout_frame_order,
             &[],
@@ -1513,9 +1530,9 @@ impl Renderer {
         .union()?;
 
         let renderer_pipeline = RendererPipeline {
-            layout: picking_pipeline_layout,
-            pipeline: picking_pipeline,
-            descriptor_pool,
+            layout: DropGuard::dismiss(picking_pipeline_layout),
+            pipeline: DropGuard::dismiss(picking_pipeline),
+            descriptor_pool: DropGuard::dismiss(descriptor_pool),
             descriptor_sets,
             shader: picking_config.shader,
             raster_state: picking_raster_state,
@@ -1556,26 +1573,38 @@ impl Renderer {
         &mut self,
         config: ComputePipelineConfig<P>,
     ) -> eros::Result<PipelineHandle<Compute, P>, PipelineLayoutErrors> {
+        let device = &self.device;
         let pipeline_layout = ComputeShaderPipelineLayout::create_from_atlas(
-            &self.device,
+            device,
             self.descriptor_heap.layout(),
             &*config.shader,
             self.hot_reload_source_dir.as_deref(),
         )?;
+        let pipeline_layout = DropGuard::new(pipeline_layout, |layout| unsafe {
+            destroy_pipeline_layout_objects(
+                device,
+                layout.pipeline_layout,
+                &layout.descriptor_set_layouts,
+            );
+        });
 
-        let pipeline = create_compute_vk_pipeline(&self.device, &pipeline_layout).union()?;
+        let pipeline = create_compute_vk_pipeline(device, &pipeline_layout).union()?;
+        let pipeline = DropGuard::new(pipeline, |pipeline| unsafe {
+            device.destroy_pipeline(pipeline, None);
+        });
 
         self.set_debug_name(
-            pipeline,
+            *pipeline,
             debug::clean_shader_name(config.shader.source_file_name()),
         );
 
         let layout_bindings = config.shader.layout_bindings();
-        let descriptor_pool = create_descriptor_pool_from_layouts(
-            &self.device,
-            &pipeline_layout.descriptor_set_layouts,
-        )
-        .union()?;
+        let descriptor_pool =
+            create_descriptor_pool_from_layouts(device, &pipeline_layout.descriptor_set_layouts)
+                .union()?;
+        let descriptor_pool = DropGuard::new(descriptor_pool, |pool| unsafe {
+            device.destroy_descriptor_pool(pool, None);
+        });
 
         let textures = {
             let mut textures = vec![];
@@ -1605,8 +1634,8 @@ impl Renderer {
             .map(|t| t.0)
             .collect();
         let descriptor_sets = create_descriptor_sets(
-            &self.device,
-            descriptor_pool,
+            device,
+            *descriptor_pool,
             &set_layouts,
             &uniform_buffers_in_layout_frame_order,
             &textures,
@@ -1616,9 +1645,9 @@ impl Renderer {
         .union()?;
 
         let compute_renderer_pipeline = ComputeRendererPipeline {
-            layout: pipeline_layout,
-            pipeline,
-            descriptor_pool,
+            layout: DropGuard::dismiss(pipeline_layout),
+            pipeline: DropGuard::dismiss(pipeline),
+            descriptor_pool: DropGuard::dismiss(descriptor_pool),
             descriptor_sets,
             shader: config.shader,
         };
@@ -1648,21 +1677,28 @@ impl Renderer {
         &mut self,
         config: PipelineConfig<K, P>,
     ) -> eros::Result<RendererPipeline, PipelineErrors> {
-        // debug-only, and before create_graphics_pipeline below allocates a
-        // vk::Pipeline that we would then have to leak
+        // debug-only, and checked before any Vulkan object is created
         #[cfg(debug_assertions)]
         config.validate_shader_interface().union()?;
 
+        let device = &self.device;
         let pipeline_layout = ShaderPipelineLayout::create_from_atlas(
-            &self.device,
+            device,
             self.descriptor_heap.layout(),
             &*config.shader,
             self.hot_reload_source_dir.as_deref(),
         )
         .widen()?;
+        let pipeline_layout = DropGuard::new(pipeline_layout, |layout| unsafe {
+            destroy_pipeline_layout_objects(
+                device,
+                layout.pipeline_layout,
+                &layout.descriptor_set_layouts,
+            );
+        });
 
         let pipeline = create_graphics_pipeline(
-            &self.device,
+            device,
             self.image_format,
             Some(self.depth_format),
             self.msaa_samples,
@@ -1670,15 +1706,21 @@ impl Renderer {
             &config.raster_state,
         )
         .union()?;
+        let pipeline = DropGuard::new(pipeline, |pipeline| unsafe {
+            device.destroy_pipeline(pipeline, None);
+        });
 
         self.set_debug_name(
-            pipeline,
+            *pipeline,
             debug::clean_shader_name(config.shader.source_file_name()),
         );
 
         let layout_bindings = config.shader.layout_bindings();
 
-        let descriptor_pool = create_descriptor_pool(&self.device, &pipeline_layout).union()?;
+        let descriptor_pool = create_descriptor_pool(device, &pipeline_layout).union()?;
+        let descriptor_pool = DropGuard::new(descriptor_pool, |pool| unsafe {
+            device.destroy_descriptor_pool(pool, None);
+        });
 
         let textures = {
             let mut textures = vec![];
@@ -1708,8 +1750,8 @@ impl Renderer {
             .map(|entry| entry.0)
             .collect();
         let descriptor_sets = create_descriptor_sets(
-            &self.device,
-            descriptor_pool,
+            device,
+            *descriptor_pool,
             &set_layouts,
             &uniform_buffers_in_layout_frame_order,
             &textures,
@@ -1719,9 +1761,9 @@ impl Renderer {
         .union()?;
 
         Ok(RendererPipeline {
-            layout: pipeline_layout,
-            pipeline,
-            descriptor_pool,
+            layout: DropGuard::dismiss(pipeline_layout),
+            pipeline: DropGuard::dismiss(pipeline),
+            descriptor_pool: DropGuard::dismiss(descriptor_pool),
             descriptor_sets,
             raster_state: config.raster_state,
             shader: config.shader,
@@ -3234,11 +3276,7 @@ impl Renderer {
         descriptor_set_layouts: &[(vk::DescriptorSetLayout, DescriptorCounts)],
     ) {
         unsafe {
-            self.device.destroy_pipeline_layout(pipeline_layout, None);
-            for &(descriptor_set_layout, _) in descriptor_set_layouts {
-                self.device
-                    .destroy_descriptor_set_layout(descriptor_set_layout, None);
-            }
+            destroy_pipeline_layout_objects(&self.device, pipeline_layout, descriptor_set_layouts);
         }
     }
 
@@ -4313,22 +4351,23 @@ fn create_graphics_pipeline(
     let vert_create_info = vk::ShaderModuleCreateInfo::default().code(vert_shader_spv);
     let frag_create_info = vk::ShaderModuleCreateInfo::default().code(frag_shader_spv);
 
+    // the modules only live for this call, whether the pipeline builds or not
     let vert_shader = unsafe { device.create_shader_module(&vert_create_info, None)? };
-    let frag_shader = match unsafe { device.create_shader_module(&frag_create_info, None) } {
-        Ok(frag_shader) => frag_shader,
-        Err(err) => {
-            unsafe { device.destroy_shader_module(vert_shader, None) };
-            return Err(err.into());
-        }
-    };
+    let vert_shader = DropGuard::new(vert_shader, |module| unsafe {
+        device.destroy_shader_module(module, None);
+    });
+    let frag_shader = unsafe { device.create_shader_module(&frag_create_info, None)? };
+    let frag_shader = DropGuard::new(frag_shader, |module| unsafe {
+        device.destroy_shader_module(module, None);
+    });
 
     let vert_create_info = vk::PipelineShaderStageCreateInfo::default()
         .stage(vk::ShaderStageFlags::VERTEX)
-        .module(vert_shader)
+        .module(*vert_shader)
         .name(&pipeline_layout.vertex_shader.entry_point_name);
     let frag_create_info = vk::PipelineShaderStageCreateInfo::default()
         .stage(vk::ShaderStageFlags::FRAGMENT)
-        .module(frag_shader)
+        .module(*frag_shader)
         .name(&pipeline_layout.fragment_shader.entry_point_name);
     let stages = [vert_create_info, frag_create_info];
 
@@ -4422,14 +4461,44 @@ fn create_graphics_pipeline(
     let graphics_pipelines = unsafe {
         device.create_graphics_pipelines(vk::PipelineCache::null(), &[pipeline_info], None)
     };
-
-    // destroyed before the error check so a failed build leaks neither module
-    unsafe { device.destroy_shader_module(frag_shader, None) };
-    unsafe { device.destroy_shader_module(vert_shader, None) };
-
-    let graphics_pipelines = graphics_pipelines.map_err(|(_pipelines, err)| err)?;
+    let graphics_pipelines = graphics_pipelines.map_err(|(pipelines, err)| {
+        unsafe { destroy_created_pipelines(device, &pipelines) };
+        err
+    })?;
 
     Ok(graphics_pipelines[0])
+}
+
+/// A failed batch create can still return non-null handles for the
+/// pipelines it did build.
+unsafe fn destroy_created_pipelines(device: &ash::Device, pipelines: &[vk::Pipeline]) {
+    for &pipeline in pipelines {
+        if pipeline != vk::Pipeline::null() {
+            unsafe { device.destroy_pipeline(pipeline, None) };
+        }
+    }
+}
+
+/// Destroys a pipeline layout and its owned descriptor set layouts.
+/// `descriptor_set_layouts` must not contain the borrowed bindless heap layout.
+unsafe fn destroy_pipeline_layout_objects(
+    device: &ash::Device,
+    pipeline_layout: vk::PipelineLayout,
+    descriptor_set_layouts: &[(vk::DescriptorSetLayout, DescriptorCounts)],
+) {
+    unsafe {
+        device.destroy_pipeline_layout(pipeline_layout, None);
+        destroy_descriptor_set_layouts(device, descriptor_set_layouts);
+    }
+}
+
+unsafe fn destroy_descriptor_set_layouts(
+    device: &ash::Device,
+    descriptor_set_layouts: &[(vk::DescriptorSetLayout, DescriptorCounts)],
+) {
+    for &(descriptor_set_layout, _) in descriptor_set_layouts {
+        unsafe { device.destroy_descriptor_set_layout(descriptor_set_layout, None) };
+    }
 }
 
 /// Builds `pipeline_layout`'s compute pipeline. The shader module only lives
@@ -4441,10 +4510,13 @@ fn create_compute_vk_pipeline(
     let shader_module_create_info =
         vk::ShaderModuleCreateInfo::default().code(&pipeline_layout.compute_shader.spv_bytes);
     let shader_module = unsafe { device.create_shader_module(&shader_module_create_info, None)? };
+    let shader_module = DropGuard::new(shader_module, |module| unsafe {
+        device.destroy_shader_module(module, None);
+    });
 
     let stage = vk::PipelineShaderStageCreateInfo::default()
         .stage(vk::ShaderStageFlags::COMPUTE)
-        .module(shader_module)
+        .module(*shader_module)
         .name(&pipeline_layout.compute_shader.entry_point_name);
 
     let compute_pipeline_create_info = vk::ComputePipelineCreateInfo::default()
@@ -4458,10 +4530,10 @@ fn create_compute_vk_pipeline(
             None,
         )
     };
-
-    unsafe { device.destroy_shader_module(shader_module, None) };
-
-    let compute_pipelines = compute_pipelines.map_err(|(_pipelines, err)| err)?;
+    let compute_pipelines = compute_pipelines.map_err(|(pipelines, err)| {
+        unsafe { destroy_created_pipelines(device, &pipelines) };
+        err
+    })?;
 
     Ok(compute_pipelines[0])
 }
@@ -5509,6 +5581,9 @@ impl ShaderPipelineLayout {
             entry_point_name: fragment_shader.entry_point_name,
         };
 
+        // checked before vk_create so a panic cannot leak created layouts
+        let push_constant_range =
+            single_push_constant_range(&reflection_json.pipeline_layout.push_constant_ranges);
         let (pipeline_layout, descriptor_set_layouts) = unsafe {
             reflection_json
                 .pipeline_layout
@@ -5522,9 +5597,7 @@ impl ShaderPipelineLayout {
             pipeline_layout,
             descriptor_set_layouts,
             bindless_heap_set: reflection_json.pipeline_layout.bindless_heap_set,
-            push_constant_range: single_push_constant_range(
-                &reflection_json.pipeline_layout.push_constant_ranges,
-            ),
+            push_constant_range,
         })
     }
 
@@ -5536,6 +5609,8 @@ impl ShaderPipelineLayout {
         let precompiled = shader.precompiled_shaders();
         let reflected_layout = shader.pipeline_layout();
 
+        let push_constant_range =
+            single_push_constant_range(&reflected_layout.push_constant_ranges);
         let (pipeline_layout, descriptor_set_layouts) = unsafe {
             reflected_layout
                 .vk_create(device, bindless_heap_layout)
@@ -5548,7 +5623,7 @@ impl ShaderPipelineLayout {
             pipeline_layout,
             descriptor_set_layouts,
             bindless_heap_set: reflected_layout.bindless_heap_set,
-            push_constant_range: single_push_constant_range(&reflected_layout.push_constant_ranges),
+            push_constant_range,
         })
     }
 }
@@ -5604,6 +5679,9 @@ impl ComputeShaderPipelineLayout {
             entry_point_name: compute_shader.entry_point_name,
         };
 
+        // checked before vk_create so a panic cannot leak created layouts
+        let push_constant_range =
+            single_push_constant_range(&reflection_json.pipeline_layout.push_constant_ranges);
         let (pipeline_layout, descriptor_set_layouts) = unsafe {
             reflection_json
                 .pipeline_layout
@@ -5616,9 +5694,7 @@ impl ComputeShaderPipelineLayout {
             pipeline_layout,
             descriptor_set_layouts,
             bindless_heap_set: reflection_json.pipeline_layout.bindless_heap_set,
-            push_constant_range: single_push_constant_range(
-                &reflection_json.pipeline_layout.push_constant_ranges,
-            ),
+            push_constant_range,
         })
     }
 
@@ -5630,6 +5706,8 @@ impl ComputeShaderPipelineLayout {
         let precompiled = shader.precompiled_compute_shader();
         let reflected_layout = shader.pipeline_layout();
 
+        let push_constant_range =
+            single_push_constant_range(&reflected_layout.push_constant_ranges);
         let (pipeline_layout, descriptor_set_layouts) = unsafe {
             reflected_layout
                 .vk_create(device, bindless_heap_layout)
@@ -5641,7 +5719,7 @@ impl ComputeShaderPipelineLayout {
             pipeline_layout,
             descriptor_set_layouts,
             bindless_heap_set: reflected_layout.bindless_heap_set,
-            push_constant_range: single_push_constant_range(&reflected_layout.push_constant_ranges),
+            push_constant_range,
         })
     }
 }
@@ -5744,7 +5822,10 @@ impl VkCreate for shaders::json::ReflectedPipelineLayout {
             );
         }
 
-        let mut descriptor_set_layouts = Vec::with_capacity(self.descriptor_set_layouts.len());
+        let mut descriptor_set_layouts = DropGuard::new(
+            Vec::with_capacity(self.descriptor_set_layouts.len()),
+            |set_layouts: Vec<_>| unsafe { destroy_descriptor_set_layouts(device, &set_layouts) },
+        );
         for reflected_set_layout in &self.descriptor_set_layouts {
             let counts = DescriptorCounts::from_descriptor_set_layout(reflected_set_layout);
             let created_set_layout =
@@ -5773,7 +5854,7 @@ impl VkCreate for shaders::json::ReflectedPipelineLayout {
                 .union()?
         };
 
-        Ok((pipeline_layout, descriptor_set_layouts))
+        Ok((pipeline_layout, DropGuard::dismiss(descriptor_set_layouts)))
     }
 }
 
