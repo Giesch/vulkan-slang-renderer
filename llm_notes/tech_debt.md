@@ -1156,7 +1156,7 @@ looked.
 exactly one `ParameterBlock<T>` global (`require_one_parameter_block` in
 `crates/slang-reflection/src/reflection/parameters.rs`, added in PR #48). **No
 shader in the workspace declares more than one**. Counted across
-`examples/*/shaders/source/` (31 shaders), `crates/cli/fixtures/` (36 shaders),
+`examples/*/shaders/source/` (31 shaders), `crates/cli/fixtures/` (39 shaders),
 `crates/renderer/fixtures/` (10 shaders), and `roc-platform/` (2 shaders): the
 maximum is 1. So the N-block path has never run in a test, a snapshot, or a
 sweep, and nothing in CI would notice if it broke.
@@ -1202,7 +1202,7 @@ descriptor set layout order in the reflection json" — a contract that is
 vacuous with one set.
 
 **Why it's tolerable today.** One block per shader is what every example wants,
-and the single-block path is covered by 36 shader fixtures in
+and the single-block path is covered by 39 shader fixtures in
 `crates/cli/fixtures/` (30 in `alignment/` alone).
 
 **Why it is nonetheless a hazard.** The ordering contract between codegen's
