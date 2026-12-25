@@ -1673,20 +1673,20 @@ gated solely on `cfg!(debug_assertions)` in the Rust renderer is permanently off
 for Roc users unless also duplicated in Roc or controlled at runtime.
 
 **Why it's tolerable today.** `roc-platform` at HEAD only runs the hardcoded
-`BasicTriangle` game (`roc-platform/src/game.rs`) and does not yet expose
-user-supplied index buffers or a Roc render graph. `EnvConfig` already
-centralizes startup environment parsing (`crates/renderer/src/env_config.rs`)
-and establishes the runtime-override pattern with `VKR_SHADER_HOT_RELOAD` /
-`RendererConfig::shader_hot_reload`.
+`BasicTriangle` game (`roc-platform/src/game.rs`) and does not yet render the
+graphs and index buffers that Roc code can declare through `RenderGraph` and
+`ResourcePlanner`. `EnvConfig` already centralizes startup environment parsing
+(`crates/renderer/src/env_config.rs`) and establishes the runtime-override
+pattern with `VKR_SHADER_HOT_RELOAD` / `RendererConfig::shader_hot_reload`.
 
 **Fix.** Add a runtime dev-validation setting in `EnvConfig` (potentially
 unified with entry 5's `VKR_VALIDATION` or a `VKR_DEV_CHECKS` flag, and/or
 exposed in `Game.Init` / `InitConfig`) that defaults to `cfg!(debug_assertions)`
 in Rust binaries and can be enabled at runtime when running against the prebuilt
 Roc platform host, threading it into `validate_indices` (and similar setup
-checks like those in `RuntimeShader::new`). Alternatively or additionally,
-perform index-in-bounds checks in Roc validation once Roc-side render-graph
-validation exists.
+checks like those in `RuntimeShader::new`). Roc validation already covers index
+bounds: `RenderGraph.new` rejects any index at or past its buffer's vertex count
+(`check_indices` in `roc-platform/platform/RenderGraphValidate.roc`).
 
 **Done means.** Running a Roc app with dev validation enabled catches an
 out-of-bounds vertex index at index-buffer / graph setup time without
