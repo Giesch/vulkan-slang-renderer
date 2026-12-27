@@ -6,6 +6,8 @@ use std::ffi::CString;
 use std::io::Cursor;
 
 use ash::util::read_spv;
+#[allow(unused_imports)]
+use eros::IntoUnion as _;
 use facet::Facet;
 use serde::Serialize;
 
@@ -202,10 +204,12 @@ impl GPURead for ModernRamp {
     fn read_gpu(bytes: &[u8]) -> eros::Result<Self, GpuReadErrors> {
         let tag = <u32 as GPURead>::read_gpu(bytes)?;
 
-        eros::IntoUnion::union(Self::try_from(tag).map_err(|tag| InvalidGpuEnumTag {
-            type_name: "ModernRamp",
-            tag: i128::from(tag),
-        }))
+        Self::try_from(tag)
+            .map_err(|tag| InvalidGpuEnumTag {
+                type_name: "ModernRamp",
+                tag: i128::from(tag),
+            })
+            .union()
     }
 }
 
@@ -215,10 +219,12 @@ impl GPURead for ModernDiagnostic {
     fn read_gpu(bytes: &[u8]) -> eros::Result<Self, GpuReadErrors> {
         let tag = <u32 as GPURead>::read_gpu(bytes)?;
 
-        eros::IntoUnion::union(Self::try_from(tag).map_err(|tag| InvalidGpuEnumTag {
-            type_name: "ModernDiagnostic",
-            tag: i128::from(tag),
-        }))
+        Self::try_from(tag)
+            .map_err(|tag| InvalidGpuEnumTag {
+                type_name: "ModernDiagnostic",
+                tag: i128::from(tag),
+            })
+            .union()
     }
 }
 

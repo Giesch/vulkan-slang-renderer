@@ -11,6 +11,8 @@ use std::ffi::CString;
 use std::io::Cursor;
 
 use ash::util::read_spv;
+#[allow(unused_imports)]
+use eros::IntoUnion as _;
 use facet::Facet;
 use serde::Serialize;
 
@@ -124,10 +126,12 @@ impl GPURead for ReadbackTag {
     fn read_gpu(bytes: &[u8]) -> eros::Result<Self, GpuReadErrors> {
         let tag = <u32 as GPURead>::read_gpu(bytes)?;
 
-        eros::IntoUnion::union(Self::try_from(tag).map_err(|tag| InvalidGpuEnumTag {
-            type_name: "ReadbackTag",
-            tag: i128::from(tag),
-        }))
+        Self::try_from(tag)
+            .map_err(|tag| InvalidGpuEnumTag {
+                type_name: "ReadbackTag",
+                tag: i128::from(tag),
+            })
+            .union()
     }
 }
 
@@ -136,11 +140,12 @@ impl GPURead for ReadbackOutput {
 
     fn read_gpu(bytes: &[u8]) -> eros::Result<Self, GpuReadErrors> {
         if bytes.len() != Self::GPU_SIZE {
-            return eros::IntoUnion::union(Err(GpuByteLengthMismatch {
+            return Err(GpuByteLengthMismatch {
                 type_name: "ReadbackOutput",
                 expected: Self::GPU_SIZE,
                 actual: bytes.len(),
-            }));
+            })
+            .union();
         }
 
         Ok(Self {
@@ -161,11 +166,12 @@ impl GPURead for ReadbackInner {
 
     fn read_gpu(bytes: &[u8]) -> eros::Result<Self, GpuReadErrors> {
         if bytes.len() != Self::GPU_SIZE {
-            return eros::IntoUnion::union(Err(GpuByteLengthMismatch {
+            return Err(GpuByteLengthMismatch {
                 type_name: "ReadbackInner",
                 expected: Self::GPU_SIZE,
                 actual: bytes.len(),
-            }));
+            })
+            .union();
         }
 
         Ok(Self {

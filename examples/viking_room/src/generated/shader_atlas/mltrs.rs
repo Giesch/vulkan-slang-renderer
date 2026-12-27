@@ -2,6 +2,8 @@
 
 //! shared types from slang module: mltrs.slang
 
+#[allow(unused_imports)]
+use eros::IntoUnion as _;
 use serde::Serialize;
 
 #[allow(unused_imports)]
@@ -34,11 +36,12 @@ impl GPURead for MVPMatrices {
 
     fn read_gpu(bytes: &[u8]) -> eros::Result<Self, GpuReadErrors> {
         if bytes.len() != Self::GPU_SIZE {
-            return eros::IntoUnion::union(Err(GpuByteLengthMismatch {
+            return Err(GpuByteLengthMismatch {
                 type_name: "MVPMatrices",
                 expected: Self::GPU_SIZE,
                 actual: bytes.len(),
-            }));
+            })
+            .union();
         }
 
         Ok(Self {

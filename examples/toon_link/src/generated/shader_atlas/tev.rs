@@ -2,6 +2,8 @@
 
 //! shared types from slang module: tev.slang
 
+#[allow(unused_imports)]
+use eros::IntoUnion as _;
 use facet::Facet;
 use serde::Serialize;
 
@@ -219,10 +221,12 @@ impl GPURead for GXCompare {
     fn read_gpu(bytes: &[u8]) -> eros::Result<Self, GpuReadErrors> {
         let tag = <u32 as GPURead>::read_gpu(bytes)?;
 
-        eros::IntoUnion::union(Self::try_from(tag).map_err(|tag| InvalidGpuEnumTag {
-            type_name: "GXCompare",
-            tag: i128::from(tag),
-        }))
+        Self::try_from(tag)
+            .map_err(|tag| InvalidGpuEnumTag {
+                type_name: "GXCompare",
+                tag: i128::from(tag),
+            })
+            .union()
     }
 }
 
@@ -232,10 +236,12 @@ impl GPURead for GXAlphaOp {
     fn read_gpu(bytes: &[u8]) -> eros::Result<Self, GpuReadErrors> {
         let tag = <u32 as GPURead>::read_gpu(bytes)?;
 
-        eros::IntoUnion::union(Self::try_from(tag).map_err(|tag| InvalidGpuEnumTag {
-            type_name: "GXAlphaOp",
-            tag: i128::from(tag),
-        }))
+        Self::try_from(tag)
+            .map_err(|tag| InvalidGpuEnumTag {
+                type_name: "GXAlphaOp",
+                tag: i128::from(tag),
+            })
+            .union()
     }
 }
 
@@ -244,11 +250,12 @@ impl GPURead for GXAlphaCompare {
 
     fn read_gpu(bytes: &[u8]) -> eros::Result<Self, GpuReadErrors> {
         if bytes.len() != Self::GPU_SIZE {
-            return eros::IntoUnion::union(Err(GpuByteLengthMismatch {
+            return Err(GpuByteLengthMismatch {
                 type_name: "GXAlphaCompare",
                 expected: Self::GPU_SIZE,
                 actual: bytes.len(),
-            }));
+            })
+            .union();
         }
 
         Ok(Self {
@@ -266,11 +273,12 @@ impl GPURead for TevParams {
 
     fn read_gpu(bytes: &[u8]) -> eros::Result<Self, GpuReadErrors> {
         if bytes.len() != Self::GPU_SIZE {
-            return eros::IntoUnion::union(Err(GpuByteLengthMismatch {
+            return Err(GpuByteLengthMismatch {
                 type_name: "TevParams",
                 expected: Self::GPU_SIZE,
                 actual: bytes.len(),
-            }));
+            })
+            .union();
         }
 
         Ok(Self {
@@ -299,11 +307,12 @@ impl GPURead for GXTevColorOverride {
 
     fn read_gpu(bytes: &[u8]) -> eros::Result<Self, GpuReadErrors> {
         if bytes.len() != Self::GPU_SIZE {
-            return eros::IntoUnion::union(Err(GpuByteLengthMismatch {
+            return Err(GpuByteLengthMismatch {
                 type_name: "GXTevColorOverride",
                 expected: Self::GPU_SIZE,
                 actual: bytes.len(),
-            }));
+            })
+            .union();
         }
 
         Ok(Self {
@@ -321,11 +330,12 @@ impl GPURead for GXLights {
 
     fn read_gpu(bytes: &[u8]) -> eros::Result<Self, GpuReadErrors> {
         if bytes.len() != Self::GPU_SIZE {
-            return eros::IntoUnion::union(Err(GpuByteLengthMismatch {
+            return Err(GpuByteLengthMismatch {
                 type_name: "GXLights",
                 expected: Self::GPU_SIZE,
                 actual: bytes.len(),
-            }));
+            })
+            .union();
         }
 
         Ok(Self {

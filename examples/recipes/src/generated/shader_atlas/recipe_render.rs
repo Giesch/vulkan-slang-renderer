@@ -6,6 +6,8 @@ use std::ffi::CString;
 use std::io::Cursor;
 
 use ash::util::read_spv;
+#[allow(unused_imports)]
+use eros::IntoUnion as _;
 use serde::Serialize;
 
 pub use super::shared::Solution;

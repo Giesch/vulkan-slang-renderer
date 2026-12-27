@@ -2,6 +2,8 @@
 
 //! shared types from slang module: skinning.slang
 
+#[allow(unused_imports)]
+use eros::IntoUnion as _;
 use serde::Serialize;
 
 #[allow(unused_imports)]
@@ -62,11 +64,12 @@ impl GPURead for Vertex {
 
     fn read_gpu(bytes: &[u8]) -> eros::Result<Self, GpuReadErrors> {
         if bytes.len() != Self::GPU_SIZE {
-            return eros::IntoUnion::union(Err(GpuByteLengthMismatch {
+            return Err(GpuByteLengthMismatch {
                 type_name: "Vertex",
                 expected: Self::GPU_SIZE,
                 actual: bytes.len(),
-            }));
+            })
+            .union();
         }
 
         Ok(Self {
@@ -85,11 +88,12 @@ impl GPURead for VertexSkinning {
 
     fn read_gpu(bytes: &[u8]) -> eros::Result<Self, GpuReadErrors> {
         if bytes.len() != Self::GPU_SIZE {
-            return eros::IntoUnion::union(Err(GpuByteLengthMismatch {
+            return Err(GpuByteLengthMismatch {
                 type_name: "VertexSkinning",
                 expected: Self::GPU_SIZE,
                 actual: bytes.len(),
-            }));
+            })
+            .union();
         }
 
         Ok(Self {
@@ -104,11 +108,12 @@ impl GPURead for SkinJoint {
 
     fn read_gpu(bytes: &[u8]) -> eros::Result<Self, GpuReadErrors> {
         if bytes.len() != Self::GPU_SIZE {
-            return eros::IntoUnion::union(Err(GpuByteLengthMismatch {
+            return Err(GpuByteLengthMismatch {
                 type_name: "SkinJoint",
                 expected: Self::GPU_SIZE,
                 actual: bytes.len(),
-            }));
+            })
+            .union();
         }
 
         Ok(Self {

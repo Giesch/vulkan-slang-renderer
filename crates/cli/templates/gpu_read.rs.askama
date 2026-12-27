@@ -5,10 +5,12 @@ impl GPURead for {{ def.type_name }} {
     fn read_gpu(bytes: &[u8]) -> eros::Result<Self, GpuReadErrors> {
         let tag = <{{ def.tag_rust_type() }} as GPURead>::read_gpu(bytes)?;
 
-        eros::IntoUnion::union(Self::try_from(tag).map_err(|tag| InvalidGpuEnumTag {
-            type_name: "{{ def.type_name }}",
-            tag: i128::from(tag),
-        }))
+        Self::try_from(tag)
+            .map_err(|tag| InvalidGpuEnumTag {
+                type_name: "{{ def.type_name }}",
+                tag: i128::from(tag),
+            })
+            .union()
     }
 }
 {% endfor %}
@@ -19,11 +21,12 @@ impl GPURead for {{ def.type_name }} {
 
     fn read_gpu(bytes: &[u8]) -> eros::Result<Self, GpuReadErrors> {
         if bytes.len() != Self::GPU_SIZE {
-            return eros::IntoUnion::union(Err(GpuByteLengthMismatch {
+            return Err(GpuByteLengthMismatch {
                 type_name: "{{ def.type_name }}",
                 expected: Self::GPU_SIZE,
                 actual: bytes.len(),
-            }));
+            })
+            .union();
         }
 
         Ok(Self {

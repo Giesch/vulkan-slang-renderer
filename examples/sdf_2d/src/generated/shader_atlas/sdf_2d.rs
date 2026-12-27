@@ -6,6 +6,8 @@ use std::ffi::CString;
 use std::io::Cursor;
 
 use ash::util::read_spv;
+#[allow(unused_imports)]
+use eros::IntoUnion as _;
 use serde::Serialize;
 
 #[allow(unused_imports)]
@@ -44,11 +46,12 @@ impl GPURead for SDF2DParams {
 
     fn read_gpu(bytes: &[u8]) -> eros::Result<Self, GpuReadErrors> {
         if bytes.len() != Self::GPU_SIZE {
-            return eros::IntoUnion::union(Err(GpuByteLengthMismatch {
+            return Err(GpuByteLengthMismatch {
                 type_name: "SDF2DParams",
                 expected: Self::GPU_SIZE,
                 actual: bytes.len(),
-            }));
+            })
+            .union();
         }
 
         Ok(Self {

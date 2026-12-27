@@ -8,6 +8,8 @@ use std::ffi::CString;
 use std::io::Cursor;
 
 use ash::util::read_spv;
+#[allow(unused_imports)]
+use eros::IntoUnion as _;
 {% if enum_defs.len() > 0 -%}
 use facet::Facet;
 {% endif -%}

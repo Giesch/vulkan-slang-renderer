@@ -4,6 +4,8 @@
 //! {{ line }}
 {%- endfor %}
 
+#[allow(unused_imports)]
+use eros::IntoUnion as _;
 {% if enum_defs.len() > 0 -%}
 use facet::Facet;
 {% endif -%}
