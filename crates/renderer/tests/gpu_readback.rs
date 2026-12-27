@@ -30,7 +30,7 @@ fn generated_readback_executes_on_vulkan() {
     )
     .unwrap();
     std::fs::copy(workspace.join("Cargo.lock"), temporary.join("Cargo.lock")).unwrap();
-    write_precompiled_shaders(Config {
+    write_precompiled_shaders(&Config {
         generate_rust_source: true,
         rust_source_dir: temporary.join("src"),
         shaders_source_dir: temporary.join("shaders/source"),

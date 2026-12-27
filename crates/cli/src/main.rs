@@ -154,7 +154,7 @@ fn compile(args: CompileArgs) -> eros::Result<()> {
                 optimization: build_tasks::OptimizationLevel::High,
             };
 
-            Ok(build_tasks::write_precompiled_shaders(config)?)
+            Ok(build_tasks::write_precompiled_shaders(&config)?)
         }
 
         Language::Roc => {

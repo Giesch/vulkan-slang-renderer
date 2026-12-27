@@ -166,13 +166,12 @@ fn collect_slang_file_names(dir: &Path, suffix: &str) -> Result<Vec<String>, Pat
     Ok(file_names)
 }
 
-// eager: `config` is owned, so the lazy form cannot borrow it after the body
-#[eros::eager_context(
+#[context(
     "Compile shaders in {} into {}",
     config.shaders_source_dir.display(),
     config.compiled_shaders_dir.display()
 )]
-pub fn write_precompiled_shaders(config: Config) -> eros::Result<(), WriteShadersErrors> {
+pub fn write_precompiled_shaders(config: &Config) -> eros::Result<(), WriteShadersErrors> {
     let slang_file_names =
         collect_slang_file_names(&config.shaders_source_dir, SHADER_FILE_SUFFIX).union()?;
     let compute_slang_file_names =
@@ -384,7 +383,7 @@ pub fn write_precompiled_shaders(config: Config) -> eros::Result<(), WriteShader
         }
 
         for source_file in &generated_source_files {
-            write_generated_file(&config, source_file).union()?;
+            write_generated_file(config, source_file).union()?;
         }
     }
 
@@ -2401,7 +2400,7 @@ mod tests {
             optimization: OptimizationLevel::High,
         };
 
-        write_precompiled_shaders(config).unwrap();
+        write_precompiled_shaders(&config).unwrap();
 
         insta::glob!(&tmp_dir_path, "**/*.{rs,json}", |tmp_path| {
             let relative_path = tmp_path.strip_prefix(&tmp_dir_path).unwrap();
@@ -2969,7 +2968,7 @@ mod tests {
                 optimization: OptimizationLevel::High,
             };
 
-            write_precompiled_shaders(config).unwrap();
+            write_precompiled_shaders(&config).unwrap();
 
             let rust_files = collect_module_roots(&tmp_dir_path.join("src"));
             assert!(
@@ -3046,7 +3045,7 @@ mod tests {
             optimization: OptimizationLevel::High,
         };
 
-        write_precompiled_shaders(config.clone()).unwrap();
+        write_precompiled_shaders(&config).unwrap();
         let baseline = contents(&compiled_dir);
         assert!(
             !baseline.is_empty(),
@@ -3057,14 +3056,14 @@ mod tests {
         // An output whose shader is gone does not survive a clean run.
         let orphan = compiled_dir.join("removed_shader.vert.spv");
         std::fs::write(&orphan, b"stale").unwrap();
-        write_precompiled_shaders(config.clone()).unwrap();
+        write_precompiled_shaders(&config).unwrap();
         assert!(!orphan.exists(), "orphaned output survived a clean run");
         assert_eq!(contents(&compiled_dir), baseline);
 
         // A shader that cannot compile aborts before anything is deleted.
         let broken = source_dir.join("broken.shader.slang");
         std::fs::write(&broken, "this is not valid slang").unwrap();
-        let error = write_precompiled_shaders(config.clone())
+        let error = write_precompiled_shaders(&config)
             .expect_err("a shader that cannot compile must fail the run");
         let debug = format!("{error:#?}");
         assert!(debug.contains("Compile shaders in"), "{debug}");
@@ -3237,7 +3236,7 @@ mod tests {
             optimization: OptimizationLevel::High,
         };
 
-        write_precompiled_shaders(config).unwrap();
+        write_precompiled_shaders(&config).unwrap();
 
         // Run cargo check on the generated code to verify it compiles
         // this is primarily to test the generated const layout assertions
@@ -4953,7 +4952,7 @@ float4 fragMain() : SV_Target {
         };
         let compiled_dir = config.compiled_shaders_dir.clone();
 
-        write_precompiled_shaders(config).unwrap();
+        write_precompiled_shaders(&config).unwrap();
 
         let mut entries: Vec<_> = std::fs::read_dir(&compiled_dir)
             .expect("Failed to read compiled shaders directory")
