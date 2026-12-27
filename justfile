@@ -1,3 +1,4 @@
+set dotenv-load
 set windows-shell := ["powershell.exe", "-NoLogo", "-Command"]
 
 # Example-specific recipes live in the example's own crate, alongside the

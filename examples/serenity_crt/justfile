@@ -1,3 +1,5 @@
+set dotenv-load
+
 # Recipes for the serenity_crt example, invoked from the repo root as
 # `just serenity_crt <recipe>` (the root justfile declares this dir as a
 # module).

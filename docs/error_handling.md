@@ -23,11 +23,13 @@ is not a dependency; don't reintroduce it.
   associated error type, which becomes the last member of the graph's typed
   sets (see `crates/render-graph/AGENTS.md`).
 
-The runtime shader entry point uses `RuntimeShaderErrors` for reflection JSON,
-vertex-layout validation, and invalid SPIR-V stages (`InvalidSpirv`). Pipeline
-creation includes `InvalidPipelineVertexInput` in `PipelineErrors` for typed or
-packed vertex-layout mismatches. Byte-sized uniform creation reports
-`EmptyUniformBuffer` before allocation when its requested size is zero.
+The runtime shader entry point uses `RuntimeShaderErrors` for reflection JSON
+and invalid SPIR-V stages (`InvalidSpirv`). In debug builds, pipeline creation
+returns `InvalidShaderInterface` (part of `PipelineErrors`) when the vertex
+entry point takes a struct parameter or does not match the draw-call kind.
+`create_index_buffer` rejects invalid index data or a zero vertex count with
+`InvalidIndices`. Byte-sized uniform creation reports `EmptyUniformBuffer`
+before allocation when its requested size is zero.
 
 ## `DrawError`: the frame error
 

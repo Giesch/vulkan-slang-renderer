@@ -37,9 +37,8 @@ struct Material {
 - Reflection detects handle declarations, and the renderer binds the heap
   for those pipelines. No app code binds anything.
 - Reflection accepts two handle shapes: `Sampler2D` at binding 1 and
-  `RWTexture2D` at binding 3. Each shape matches a heap binding the
-  renderer declares. Reflection rejects other handle shapes and handle
-  arrays.
+  `RWTexture2D` at binding 3. Each shape matches a heap binding declared by
+  the renderer. Reflection rejects other handle shapes and handle arrays.
 - One storage-image heap array serves every element type. Slang emits one
   image type per access class, and the format is not part of that type. So
   `RWTexture2D<float>` and `RWTexture2D<float4>` share the one binding.
@@ -77,10 +76,9 @@ A push constant block is the per-draw and per-dispatch channel:
   `queue_draw_indexed_indirect_with_push_constants`,
   `queue_draw_vertex_count_with_push_constants`, or
   `dispatch_with_push_constants`. Every pipeline handle carries the block
-  type (`GraphicsPipelineHandle<I, D, PushBlock<P>>` versus
-  `GraphicsPipelineHandle<I, D, NoPush>` for graphics, and
-  `PipelineHandle<Compute, PushBlock<P>>` versus `PipelineHandle<Compute, NoPush>`
-  for compute), so a missing, extra, or wrong-type payload is a compile error.
+  type (`PipelineHandle<K, PushBlock<P>>` versus `PipelineHandle<K, NoPush>`,
+  where `K` is `Graphics`, `GraphicsIndirect`, or `Compute`), so a missing,
+  extra, or wrong-type payload is a compile error.
 - The payload is captured at queue time, so two dispatches of one pipeline
   in one frame each read the value in hand when they were queued.
 - A picking pipeline accepts only `NoPush` handles.

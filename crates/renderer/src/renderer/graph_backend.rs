@@ -4,7 +4,9 @@ use mltrs_render_graph::backend::{
     BackendTypes, BindingLookup, BufferAddressKind, IndexedIndirectArgs,
 };
 
-use super::error::{DrawError, GraphImageError, IndirectRejected, UploadRejected};
+use super::error::{
+    DrawError, GraphImageError, IndexBufferNotLive, IndirectRejected, UploadRejected,
+};
 use super::pipeline::PipelineIndex;
 use super::{DrawIndexedIndirectCommand, MAX_FRAMES_IN_FLIGHT, Renderer};
 
@@ -74,34 +76,34 @@ impl mltrs_render_graph::backend::FrameLookup for Renderer {
     fn uniform_live(&self, index: usize) -> bool {
         self.uniform_buffers.contains(index)
     }
+
     fn storage_live(&self, index: usize) -> bool {
         self.storage_buffers.contains(index)
     }
+
     fn singleton_live(&self, index: usize) -> bool {
         self.singleton_buffers.contains(index)
     }
-    fn whole_index_count(&self, pipeline: usize) -> u32 {
-        use super::pipeline::{GraphicsPipelineIndex, VertexPipelineConfig};
-        match &self
-            .pipelines
-            .get_by_index(GraphicsPipelineIndex::from_raw(pipeline))
-            .vertex_pipeline_config
-        {
-            VertexPipelineConfig::VertexAndIndexBuffers(buffers) => buffers.index_count,
-            VertexPipelineConfig::SharedMesh(index) => self.meshes[index.raw()].index_count,
-            VertexPipelineConfig::VertexCount => {
-                unreachable!("unexpected indexed draw call for non-index pipeline")
-            }
-        }
+
+    fn index_buffer_live(&self, index: usize) -> bool {
+        self.index_buffers.contains(index)
+    }
+
+    fn index_count(&self, index: usize) -> u32 {
+        self.index_buffers
+            .get_by_index(index)
+            .map_or(0, |index_buffer| index_buffer.index_count)
     }
 }
 
 impl mltrs_render_graph::backend::FrameBackend for super::FrameRenderer<'_> {
     type Backend = Renderer;
     type Error = DrawError;
+
     fn lookup(&self) -> &dyn mltrs_render_graph::backend::FrameLookup {
         self.renderer
     }
+
     fn submit(
         mut self,
         batch: mltrs_render_graph::commands::CommandBatch,
@@ -115,11 +117,13 @@ impl mltrs_render_graph::backend::FrameBackend for super::FrameRenderer<'_> {
             let src = value.as_slice();
             let mut bytes = [0; 128];
             bytes[..src.len()].copy_from_slice(src);
+
             super::PushConstantBytes {
                 bytes,
                 len: src.len() as u32,
             }
         }
+
         // Validate every destination before queueing work or entering the infallible
         // post-wait callback. Slot IDs/types/capacities are untrusted public inputs.
         let writes = validate_uploads(&batch, |uniform, index| {
@@ -137,18 +141,36 @@ impl mltrs_render_graph::backend::FrameBackend for super::FrameRenderer<'_> {
                 constants.as_ref().map(push),
             );
         }
+
         for draw in batch.draws() {
+            let index_buffer = |index: usize| {
+                self.renderer
+                    .index_buffers
+                    .get_by_index(index)
+                    .map(|index_buffer| index_buffer.buffer)
+                    .ok_or_else(|| {
+                        let error: eros::ErrorUnion =
+                            eros::ErrorUnion::new(IndexBufferNotLive { index });
+
+                        DrawError::from(error)
+                    })
+            };
             let draw_call = match draw.draw_call() {
                 Logical::VertexCount(count) => super::DrawCallConfig::VertexCount(count),
-                Logical::IndexCount(count) => super::DrawCallConfig::IndexCount(count),
-                Logical::IndexRange {
+                Logical::Indexed {
+                    index_buffer: index,
                     first_index,
                     index_count,
-                } => super::DrawCallConfig::IndexRange {
+                } => super::DrawCallConfig::Indexed {
+                    index_buffer: index_buffer(index)?,
                     first_index,
                     index_count,
                 },
-                Logical::IndexedIndirect(request) => {
+                Logical::IndexedIndirect {
+                    index_buffer: index,
+                    request,
+                } => {
+                    let index_buffer = index_buffer(index)?;
                     let (buffer, byte_size) = self
                         .renderer
                         .storage_buffers
@@ -166,8 +188,10 @@ impl mltrs_render_graph::backend::FrameBackend for super::FrameRenderer<'_> {
                             .limits
                             .max_draw_indirect_count,
                     )?;
+
                     super::DrawCallConfig::IndexedIndirect {
-                        buffer,
+                        index_buffer,
+                        args_buffer: buffer,
                         offset: request.offset(),
                         draw_count: request.draw_count(),
                     }
@@ -179,14 +203,16 @@ impl mltrs_render_graph::backend::FrameBackend for super::FrameRenderer<'_> {
                 push_constants: draw.push_constants().map(push),
             });
         }
+
         let picking = batch.picking().map(|pick| super::PickingDrawConfig {
             picking_handle: PickingPipelineHandle {
                 index: GraphicsPipelineIndex::from_raw(pick.pipeline_index()),
             },
             mouse_pixel: pick
                 .position()
-                .map(|v| (v * self.renderer.render_scale) as u32),
+                .map(|coord| (coord * self.renderer.render_scale) as u32),
         });
+
         self.draw_frame_with_submission(
             picking,
             |_gpu| {

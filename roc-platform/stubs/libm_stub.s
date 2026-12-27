@@ -23,6 +23,11 @@ acos: ret
 acosf: ret
 
 .balign 8
+.globl acosh
+.type acosh, @function
+acosh: ret
+
+.balign 8
 .globl asin
 .type asin, @function
 asin: ret
@@ -31,6 +36,11 @@ asin: ret
 .globl asinf
 .type asinf, @function
 asinf: ret
+
+.balign 8
+.globl asinh
+.type asinh, @function
+asinh: ret
 
 .balign 8
 .globl atan
@@ -53,6 +63,11 @@ atan2f: ret
 atanf: ret
 
 .balign 8
+.globl atanh
+.type atanh, @function
+atanh: ret
+
+.balign 8
 .globl cos
 .type cos, @function
 cos: ret
@@ -61,6 +76,11 @@ cos: ret
 .globl cosf
 .type cosf, @function
 cosf: ret
+
+.balign 8
+.globl cosh
+.type cosh, @function
+cosh: ret
 
 .balign 8
 .globl __pin_exp
@@ -208,6 +228,11 @@ sincosf: ret
 sinf: ret
 
 .balign 8
+.globl sinh
+.type sinh, @function
+sinh: ret
+
+.balign 8
 .globl tan
 .type tan, @function
 tan: ret
@@ -216,4 +241,9 @@ tan: ret
 .globl tanf
 .type tanf, @function
 tanf: ret
+
+.balign 8
+.globl tanh
+.type tanh, @function
+tanh: ret
 

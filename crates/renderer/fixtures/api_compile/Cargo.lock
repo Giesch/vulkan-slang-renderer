@@ -367,15 +367,9 @@ dependencies = [
 
 [[package]]
 name = "hashbrown"
-version = "0.17.1"
+version = "0.17.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ed5909b6e89a2db4456e54cd5f673791d7eca6732202bbf2a9cc504fe2f9b84a"
-
-[[package]]
-name = "heck"
-version = "0.5.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2304e00983f87ffb38b55b444b5e3b60a884b5d30c0fca7d82fe33449bbe55ea"
+checksum = "735eaa21a6a5ffb2e84362faaeb90c05ba8e19797ca30428478cb6ea3a4921bc"
 
 [[package]]
 name = "impls"
@@ -385,9 +379,9 @@ checksum = "7a46645bbd70538861a90d0f26c31537cdf1e44aae99a794fb75a664b70951bc"
 
 [[package]]
 name = "indexmap"
-version = "2.14.2"
+version = "2.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cc4e190f5d26ca7051642629da2c52fc03bde85a03197c99408dcd291734c855"
+checksum = "79f7d9f3c5adb32b20c91a75e49ba642d67cf8a0c3df7432e685f2bfefa14b78"
 dependencies = [
  "equivalent",
  "hashbrown",
@@ -539,7 +533,6 @@ dependencies = [
  "facet",
  "facet-core",
  "glam",
- "heck",
  "log",
  "mltrs-render-graph",
  "mltrs-slang-reflection",
@@ -861,7 +854,7 @@ dependencies = [
 [[package]]
 name = "shader-slang"
 version = "0.1.1"
-source = "git+https://github.com/Giesch/slang-rs.git?tag=v0.1.1%2Bslang-2026.19#b635343532973b7c7dc361e3e75cc2d323c9dac6"
+source = "git+https://github.com/Giesch/slang-rs.git?tag=v0.1.1%2Bslang-2026.24.1#771feae3a00433c1207f547f438ecaf3f88441e6"
 dependencies = [
  "shader-slang-sys",
 ]
@@ -869,7 +862,7 @@ dependencies = [
 [[package]]
 name = "shader-slang-sys"
 version = "0.1.0"
-source = "git+https://github.com/Giesch/slang-rs.git?tag=v0.1.1%2Bslang-2026.19#b635343532973b7c7dc361e3e75cc2d323c9dac6"
+source = "git+https://github.com/Giesch/slang-rs.git?tag=v0.1.1%2Bslang-2026.24.1#771feae3a00433c1207f547f438ecaf3f88441e6"
 dependencies = [
  "link-cplusplus",
  "lzma-rs",
@@ -948,9 +941,9 @@ dependencies = [
 
 [[package]]
 name = "toml_edit"
-version = "0.25.19+spec-1.1.0"
+version = "0.25.22+spec-1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "dd43688c4858d7264ae1cf9a9f874a67c3feb74a883b1cd7bebd6a4ea8307218"
+checksum = "6b9e2f174230a9e221833335599d494f42b5888d57ba05bad4ea1eea52708a79"
 dependencies = [
  "indexmap",
  "toml_datetime",
@@ -960,9 +953,9 @@ dependencies = [
 
 [[package]]
 name = "toml_parser"
-version = "1.1.5+spec-1.1.0"
+version = "1.1.7+spec-1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "baa693a8032d7e1cada7d0041e96126df243179ff061456783ac7f12bda4744c"
+checksum = "0bb28d6e049a9766c3bd91a8326e6179f5b132dec87906bb97018ef7a2f3431a"
 dependencies = [
  "winnow",
 ]

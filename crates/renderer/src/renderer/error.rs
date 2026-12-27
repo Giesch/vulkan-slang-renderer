@@ -100,19 +100,26 @@ pub struct UnsupportedTextureFormat {
 #[error("a singleton buffer needs at least one element; vulkan cannot allocate an empty buffer")]
 pub struct EmptySingletonBuffer;
 
-/// `create_mesh` was given no vertices or no indices.
+/// The index data or vertex count passed to `create_index_buffer` is invalid.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error("create_mesh requires non-empty vertex and index data")]
-pub struct EmptyMeshData {
-    pub vertices: usize,
-    pub indices: usize,
-}
-
-/// A pipeline's `.with_vertices()` data was empty.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error("pipeline for {shader} was given empty vertex data by `.with_vertices()`")]
-pub struct EmptyPipelineVertexData {
-    pub shader: String,
+pub enum InvalidIndices {
+    #[error("an index buffer needs at least one index; vulkan cannot allocate an empty buffer")]
+    Empty,
+    #[error("an index buffer needs a nonzero vertex count to index into")]
+    ZeroVertexCount,
+    #[error("{index_count} indices exceed u32::MAX")]
+    TooMany { index_count: usize },
+    /// Debug builds only: release builds skip the index scan.
+    #[error(
+        "index {position} of the index buffer is {vertex_index}, which is out of bounds \
+         for a vertex count of {vertex_count}"
+    )]
+    OutOfBounds {
+        /// The offending entry's position in the index data.
+        position: usize,
+        vertex_index: u32,
+        vertex_count: u32,
+    },
 }
 
 /// A uniform buffer was requested with no payload.
@@ -120,43 +127,34 @@ pub struct EmptyPipelineVertexData {
 #[error("a uniform buffer needs a nonzero size")]
 pub struct EmptyUniformBuffer;
 
-/// A vertex source does not match the shader's reflected input.
+/// Debug builds only: the shader's vertex entry point takes unsupported
+/// struct parameters or does not match the pipeline config's draw-call kind.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum InvalidPipelineVertexInput {
+pub enum InvalidShaderInterface {
     #[error(
-        "pipeline for {shader} was built for vertex type {vertex_type} whose bindings (binding, stride, input rate) {actual:?} differ from the shader's {expected:?}"
+        "pipeline for {shader}: vertex entry point '{entry_point}' takes the varying struct \
+         parameter(s) {parameters:?}; vertex input structs are not supported. \
+         Accept `uint vertexId : SV_VertexID` and pull vertices through an \
+         `mltrs::ImmutableAddr<T>`, `mltrs::ReadAddr<T>`, or `mltrs::Addr<T>` binding"
     )]
-    Bindings {
+    VertexStructParameters {
         shader: String,
-        vertex_type: &'static str,
-        actual: Vec<(u32, u32, vk::VertexInputRate)>,
-        expected: Vec<(u32, u32, vk::VertexInputRate)>,
+        entry_point: String,
+        parameters: Vec<String>,
     },
     #[error(
-        "pipeline for {shader} was built for vertex type {vertex_type} whose attributes (location, binding, format, offset) {actual:?} differ from the shader's {expected:?}"
+        "pipeline for {shader} was built as {draw_call_kind}, but its vertex entry point \
+         '{entry_point}' {} SV_DrawIndex; codegen chooses the draw-call kind from reflection, \
+         so the bindings are stale; regenerate them with `mltrs shaders compile`",
+        if *.declares_draw_index { "reads" } else { "does not read" }
     )]
-    Attributes {
+    DrawCallKindMismatch {
         shader: String,
-        vertex_type: &'static str,
-        actual: Vec<(u32, u32, vk::Format, u32)>,
-        expected: Vec<(u32, u32, vk::Format, u32)>,
-    },
-    #[error(
-        "pipeline for {shader} was given {bytes} vertex bytes, not a nonzero multiple of the vertex stride {stride}"
-    )]
-    PackedBytes {
-        shader: String,
-        bytes: usize,
-        stride: usize,
-    },
-    #[error("pipeline for {shader} was given empty index data by `.build_indexed_bytes()`")]
-    EmptyIndices { shader: String },
-    #[error(
-        "pipeline for {shader} draws with a vertex count, but its shader declares vertex input bindings {bindings:?}"
-    )]
-    UnexpectedBindings {
-        shader: String,
-        bindings: Vec<(u32, u32, vk::VertexInputRate)>,
+        /// `std::any::type_name` of the config's draw-call marker (`Graphics` or `GraphicsIndirect`).
+        draw_call_kind: &'static str,
+        entry_point: String,
+        /// Whether the entry point reads `SV_DrawIndex`.
+        declares_draw_index: bool,
     },
 }
 
@@ -196,9 +194,11 @@ pub type PipelineLayoutErrors = (
 );
 
 /// Errors from [`Renderer::create_pipeline`](super::Renderer::create_pipeline).
+///
+/// `InvalidShaderInterface`, `ShaderSourceCompileFailed` and `std::io::Error`
+/// occur only in debug builds.
 pub type PipelineErrors = (
-    EmptyPipelineVertexData,
-    InvalidPipelineVertexInput,
+    InvalidShaderInterface,
     ShaderSourceCompileFailed,
     std::io::Error,
     BindlessHeapSetGap,
@@ -234,8 +234,8 @@ pub type SingletonBufferErrors = (std::num::TryFromIntError, EmptySingletonBuffe
 /// Errors from `create_indirect_buffer`.
 pub type IndirectBufferErrors = (std::num::TryFromIntError, vk::Result);
 
-/// Errors from `create_mesh`.
-pub type MeshErrors = (EmptyMeshData, vk::Result);
+/// Errors from `create_index_buffer`.
+pub type IndexBufferErrors = (InvalidIndices, vk::Result);
 
 /// A readback dispatch's group count was zero or above the device limit.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -296,6 +296,15 @@ pub enum IndirectRejected {
     DrawCountOutOfRange { count: u32, max: u32 },
     #[error("indirect draw exceeds buffer allocation")]
     ExceedsAllocation,
+}
+
+/// A graph draw named an index buffer that is no longer live. Because the
+/// graph checks captured buffers before submission, this indicates an invalid
+/// backend slot and is reported through [`DrawError::Frame`].
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("index buffer {index} is no longer live")]
+pub struct IndexBufferNotLive {
+    pub index: usize,
 }
 
 /// The error type of `mltrs::Game::draw` and the renderer's

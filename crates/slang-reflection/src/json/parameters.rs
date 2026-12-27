@@ -103,6 +103,36 @@ pub enum StructField {
     DescriptorHandle(DescriptorHandleStructField),
 }
 
+impl EntryPoint {
+    /// Whether this entry point reads `SV_DrawIndex`.
+    /// If a vertex entry point does, it's considered to be using
+    /// indexed-indirect draws instead of direct draw calls.
+    pub fn declares_draw_index(&self) -> bool {
+        self.parameters.iter().any(|parameter| {
+            matches!(
+                parameter,
+                EntryPointParameter::Scalar(ScalarEntryPointParameter::Semantic(semantic))
+                    if semantic.semantic_name.eq_ignore_ascii_case("SV_DRAWINDEX")
+            )
+        })
+    }
+
+    /// The names of this entry point's varying struct parameters.
+    /// A vertex entry point must have none. Vertex shaders are expected to use
+    /// vertex pulling via `SV_VertexID` to acess vertex attributes instead.
+    pub fn struct_parameter_names(&self) -> Vec<&str> {
+        self.parameters
+            .iter()
+            .filter_map(|parameter| match parameter {
+                EntryPointParameter::Struct(struct_parameter) => {
+                    Some(struct_parameter.parameter_name.as_str())
+                }
+                EntryPointParameter::Scalar(_) => None,
+            })
+            .collect()
+    }
+}
+
 impl GlobalParameter {
     /// Whether this parameter declares a bindless texture handle anywhere
     pub fn declares_bindless_handle(&self) -> bool {
@@ -179,7 +209,7 @@ pub enum Binding {
 }
 
 impl Binding {
-    /// The offset and size a binding occupies in its enclosing block. Uniform
+    /// The offset and size occupied by a binding in its enclosing block. Uniform
     /// and push-constant fields measure bytes; every other category measures an
     /// index into a descriptor set or a varying slot, and occupies no bytes.
     ///
@@ -373,7 +403,7 @@ pub struct DescriptorHandleStructField {
     pub shape: DescriptorHandleShape,
 }
 
-/// The descriptor type a handle resolves to. Only combined image samplers
+/// The descriptor type that a handle resolves to. Only combined image samplers
 /// and storage images are supported.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -431,12 +461,12 @@ pub struct EnumCase {
     pub value: i64,
 }
 
-/// The integer type a slang enum is laid out as.
+/// The integer type used to lay out a slang enum.
 ///
 /// 32-bit tags only. A `uint8_t`/`uint16_t` tag would be laid out at its natural
 /// 1/2-byte alignment, but reading one makes slang emit Int8/Int16 and the
 /// UniformAndStorageBuffer{8,16}BitAccess capabilities — optional Vulkan feature
-/// bits the renderer deliberately does not require. See `enum_tag_from_slang`.
+/// bits that the renderer deliberately does not require. See `enum_tag_from_slang`.
 ///
 /// Deliberately separate from ScalarType: widening ScalarType to carry Int32
 /// would also start accepting plain `int` *scalar* fields, which codegen's
@@ -470,6 +500,7 @@ impl EnumTagType {
 
 #[cfg(test)]
 mod tests {
+    use super::super::ReflectionJson;
     use super::*;
 
     fn uniform(offset: usize, size: usize) -> Binding {
@@ -557,5 +588,54 @@ mod tests {
         });
 
         assert!(block(vec![pointer]).declares_bindless_handle());
+    }
+
+    fn basic_triangle() -> ReflectionJson {
+        serde_json::from_str(include_str!("../fixtures/basic_triangle.json")).unwrap()
+    }
+
+    fn semantic(parameter_name: &str, semantic_name: &str) -> EntryPointParameter {
+        EntryPointParameter::Scalar(ScalarEntryPointParameter::Semantic(
+            SemanticScalarEntryPointParameter {
+                parameter_name: parameter_name.to_string(),
+                semantic_name: semantic_name.to_string(),
+                scalar_type: ScalarType::Uint32,
+            },
+        ))
+    }
+
+    #[test]
+    fn a_vertex_id_only_entry_point_declares_no_draw_index() {
+        let reflection = basic_triangle();
+
+        assert!(!reflection.vertex_entry_point.declares_draw_index());
+        assert!(
+            reflection
+                .vertex_entry_point
+                .struct_parameter_names()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn draw_index_is_matched_case_insensitively() {
+        for semantic_name in ["SV_DRAWINDEX", "SV_DrawIndex"] {
+            let mut entry_point = basic_triangle().vertex_entry_point;
+            entry_point
+                .parameters
+                .push(semantic("drawIndex", semantic_name));
+
+            assert!(entry_point.declares_draw_index(), "{semantic_name}");
+        }
+    }
+
+    #[test]
+    fn struct_parameters_are_listed_by_name() {
+        let reflection = basic_triangle();
+
+        assert_eq!(
+            reflection.fragment_entry_point.struct_parameter_names(),
+            vec!["fragVertex"]
+        );
     }
 }

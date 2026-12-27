@@ -16,33 +16,48 @@ Each entry states what's wrong, why it's tolerable today, and what "done" means.
 > `crates/mltrs/src/…`; `shaders/source/` → per-example
 > `examples/<name>/shaders/source/`. Line numbers have drifted; grep for the
 > named item.
+>
+> **Audit note (`main` `a5c9fa3`):** Current-status annotations below come from
+> static code and test inspection at `main` (`a5c9fa3`). No builds, test suites,
+> GPU sweeps, or benchmarks were executed; original entry bodies are preserved
+> below each annotation as historical record.
+>
+> **Archive note:** Completed, closed, and superseded entries (§3, §7, §9, §10,
+> §11, §20, §21, §22) have been moved to
+> [`archived/tech_debt.md`](archived/tech_debt.md). Original entry numbers are
+> preserved in both files so cross-references from other notes stay valid.
 
-1. [Vulkan objects leak when an init function fails partway](#1-vulkan-objects-leak-when-an-init-function-fails-partway) — cleanup debt, diagnostic cost
-2. [Dangling pipeline when a hot reload's `create_graphics_pipeline` fails](#2-dangling-pipeline-when-a-hot-reloads-create_graphics_pipeline-fails) — **correctness bug**, debug builds only
-3. [Remove the legacy `disable_depth_test` flag](#3-remove-the-legacy-disable_depth_test-flag---done) — **done**
-4. [Duplicate struct names across shared slang modules resolve by silent last-write-wins](#4-duplicate-struct-names-across-shared-slang-modules-resolve-by-silent-last-write-wins) — latent **silent-wrong-output** hazard in codegen
-5. [Validation and fault injection cannot run in release builds](#5-validation-and-fault-injection-cannot-run-in-release-builds) — release builds are unsweepable, coverage gap
-6. [Fresh-environment builds: friction log from the workspace-migration session](#6-fresh-environment-builds-friction-log-from-the-workspace-migration-session) — reproducibility gaps, some already planned, two new
-7. [The Y-down clip space flip is applied in three different places, none documented](#7-the-y-down-clip-space-flip-is-applied-in-three-different-places-none-documented) — undocumented convention, easy to get wrong in a new example
-8. [The `fixtures/shaders` corpus is hand-maintained copies of example shaders](#8-the-fixturesshaders-corpus-is-hand-maintained-copies-of-example-shaders) — lockstep edits, undetected drift weakens snapshot coverage
-9. [`pipeline_config` consumes the atlas entry, so a shader can build only one pipeline](#9-pipeline_config-consumes-the-atlas-entry-so-a-shader-can-build-only-one-pipeline---done) — **done**
-10. [The codegen emits unformatted Rust and relies on the caller running `cargo fmt`](#10-the-codegen-emits-unformatted-rust-and-relies-on-the-caller-running-cargo-fmt) — consumer-visible churn, only the justfile hides it
-11. [Vendored slang modules conflate engine API with example-shared conveniences](#11-vendored-slang-modules-conflate-engine-api-with-example-shared-conveniences) — public API surface wider than intended, and no mechanism for the modules actually being duplicated
-12. [The sweep's fixed timeout fails the two pipeline-heaviest examples on a GPU-less box](#12-the-sweeps-fixed-timeout-fails-the-two-pipeline-heaviest-examples-on-a-gpu-less-box) — **false red**, and one of its two spellings accuses §1
-13. [The engine cannot screenshot itself, so the gate for validation-invisible bugs is external tooling](#13-the-engine-cannot-screenshot-itself-so-the-gate-for-validation-invisible-bugs-is-external-tooling) — verification depends on the desktop environment, not the repo
-14. [Multiple `ParameterBlock` globals are supported end-to-end but never exercised](#14-multiple-parameterblock-globals-are-supported-end-to-end-but-never-exercised) — untested path, an ordering contract held together by a comment
-15. [`Game::draw` takes `&mut self`, so a frame-scoped GPU address can be stashed across frames](#15-gamedraw-takes-mut-self-so-a-frame-scoped-gpu-address-can-be-stashed-across-frames) — latent **silent-wrong-data** hazard, nothing in the type system prevents it
-16. [Typed device-address minting is split across two layers](#16-typed-device-address-minting-is-split-across-two-layers) — an invariant held by convention that could be held by the compiler
-17. [Picking is a second rendering path rather than a pass, so every new capability must be re-implemented or refused](#17-picking-is-a-second-rendering-path-rather-than-a-pass-so-every-new-capability-must-be-re-implemented-or-refused) — recurring per-feature carve-outs; the cost lands on whoever adds the *next* feature
-18. [Reference-counted handles instead of copied buffer slot keys](#18-reference-counted-handles-instead-of-copied-buffer-slot-keys) — execute-time liveness checks delete
-19. [Borrow upload frame inputs instead of cloning into a Vec](#19-borrow-upload-frame-inputs-instead-of-cloning-into-a-vec) — unnecessary per-frame allocation and copy
-20. [Remove the placeholder VertexDescription implementation on VertexBytes](#20-remove-the-placeholder-vertexdescription-implementation-on-vertexbytes) — misleading layout contract and accidental typed-upload API
-21. [A vertex struct with no attribute fields becomes a zero-stride indexed input](#21-a-vertex-struct-with-no-attribute-fields-becomes-a-zero-stride-indexed-input) — three spellings of "no vertex input", one of them an invalid 0-byte upload
-22. [A scalar system-value field in a vertex struct panics reflection](#22-a-scalar-system-value-field-in-a-vertex-struct-panics-reflection) — valid shader input crashes the codegen instead of producing an error
-23. [Profile zeroed-holes packing vs. step-by-step `AssemblyProgram` splicing for split uniform/push blocks](#23-profile-zeroed-holes-packing-vs-step-by-step-assemblyprogram-splicing-for-split-uniformpush-blocks) — potential per-frame assembly simplification/speedup once measured
-24. [Runtime flag for dev-time bounds and resource validation in prebuilt hosts](#24-runtime-flag-for-dev-time-bounds-and-resource-validation-in-prebuilt-hosts) — Roc apps link against a precompiled release platform host, so `cfg!(debug_assertions)` checks never run
+- **1.** [Vulkan objects leak when an init function fails partway](#1-vulkan-objects-leak-when-an-init-function-fails-partway) — **open, scope changed**: old vertex/mesh repro superseded; pipeline, index/texture upload, and hot-reload module leaks remain
+- **2.** [Dangling pipeline when a hot reload's `create_graphics_pipeline` fails](#2-dangling-pipeline-when-a-hot-reloads-create_graphics_pipeline-fails) — **open correctness bug**: graphics and compute reload swap layouts and retire handles before creation succeeds (debug builds only)
+- **4.** [Duplicate struct names across shared slang modules resolve by silent last-write-wins](#4-duplicate-struct-names-across-shared-slang-modules-resolve-by-silent-last-write-wins) — **open, broader scope**: bare-name overwrite covers structs and enums across namespaces and collapsed Rust module owners
+- **5.** [Validation and fault injection cannot run in release builds](#5-validation-and-fault-injection-cannot-run-in-release-builds) — **open, expanded scope**: release sweeps must also propagate profile and validation into the nested GPU readback fixture
+- **6.** [Fresh-environment builds: friction log from the workspace-migration session](#6-fresh-environment-builds-friction-log-from-the-workspace-migration-session) — **partially resolved**: vendored `shader-slang` superseded local Slang CMake/env setup; Linux/`cargo-insta` onboarding and remeasured disk policy remain (timing tracked in §12)
+- **8.** [The `fixtures/shaders` corpus is hand-maintained copies of example shaders](#8-the-fixturesshaders-corpus-is-hand-maintained-copies-of-example-shaders) — **open, scope changed**: consolidated from 14 to 9 files, with 3 already drifted; touches Rust, branching, Roc, and CLI tests
+- **12.** [The sweep's fixed timeout fails the two pipeline-heaviest examples on a GPU-less box](#12-the-sweeps-fixed-timeout-fails-the-two-pipeline-heaviest-examples-on-a-gpu-less-box) — **open, remeasure needed**: `watercolor` dropped from 21 to 11 pipelines and sweep always pins lavapipe, but fixed budgets and ambiguous signal diagnostics remain
+- **13.** [The engine cannot screenshot itself, so the gate for validation-invisible bugs is external tooling](#13-the-engine-cannot-screenshot-itself-so-the-gate-for-validation-invisible-bugs-is-external-tooling) — **open**: sweep now checks typed compute readback, but F12 and frame-N color PNG capture remain unimplemented
+- **14.** [Multiple `ParameterBlock` globals are supported end-to-end but never exercised](#14-multiple-parameterblock-globals-are-supported-end-to-end-but-never-exercised) — **open**: multi-block path still untested; ordering checks must verify binding identity across all three resource kinds, not just counts
+- **15.** [`Game::draw` takes `&mut self`, so a frame-scoped GPU address can be stashed across frames](#15-gamedraw-takes-mut-self-so-a-frame-scoped-gpu-address-can-be-stashed-across-frames) — **partially resolved**: singleton buffers give static data stable addresses, while per-frame ring addresses remain cacheable and undocumented
+- **16.** [Typed device-address minting is split across two layers](#16-typed-device-address-minting-is-split-across-two-layers) — **open, cross-crate scope**: `Addr` types moved to `mltrs-render-graph` with `pub from_raw`, and graph/readback paths also mint addresses
+- **17.** [Picking is a second rendering path rather than a pass, so every new capability must be re-implemented or refused](#17-picking-is-a-second-rendering-path-rather-than-a-pass-so-every-new-capability-must-be-re-implemented-or-refused) — **partially resolved**: `NoPush` is type-checked and render-graph exposes `picking()`, but lowering still feeds the bespoke recorder and `gpu_picking` stays legacy
+- **18.** [Reference-counted handles instead of copied buffer slot keys](#18-reference-counted-handles-instead-of-copied-buffer-slot-keys) — **open**: `validate_buffers` still runs per execute across split buffer slot kinds; real handle drops do not yet reclaim renderer slots
+- **19.** [Borrow upload frame inputs instead of cloning into a Vec](#19-borrow-upload-frame-inputs-instead-of-cloning-into-a-vec) — unnecessary per-frame allocation and copy
+- **23.** [Profile zeroed-holes packing vs. step-by-step `AssemblyProgram` splicing for split uniform/push blocks](#23-profile-zeroed-holes-packing-vs-step-by-step-assemblyprogram-splicing-for-split-uniformpush-blocks) — **open, deferred**: `AssemblyProgram` is not yet wired into frame execution or exercised by a multi-draw Roc scene
+- **24.** [Runtime flag for dev-time bounds and resource validation in prebuilt hosts](#24-runtime-flag-for-dev-time-bounds-and-resource-validation-in-prebuilt-hosts) — **open, scope changed**: the index bounds scan is selected by `cfg!(debug_assertions)`, while the `RenderGraphValidate.roc` fallback does not exist today
 
 ## 1. Vulkan objects leak when an init function fails partway
+
+> **Current status (`main` `a5c9fa3`): Open, scope changed.** Debug interface
+> checks in `init_pipeline` and vertex pulling retired the old `vertex_config`
+> and combined `create_mesh` repros, but partial-failure cleanup is still missing
+> across pipeline/pool setup
+> ([`renderer.rs:1589-1668`](../crates/renderer/src/renderer.rs#L1589-L1668)),
+> index/texture uploads including VMA pairs
+> ([`renderer.rs:4425-4454`](../crates/renderer/src/renderer.rs#L4425-L4454)),
+> and hot-reload shader modules (contradicting "hot reload unaffected" below;
+> [`renderer.rs:4339-4347`](../crates/renderer/src/renderer.rs#L4339-L4347)).
+> Guards must cover nested helpers as well as outer constructors, and
+> `headless-sweep.sh` checks normal teardown rather than forced mid-init
+> failures. Historical note follows.
 
 **The problem.** The `create_*` / `init_*` family creates Vulkan objects one at
 a time with `?` between the steps. Any error after the first successful
@@ -113,6 +128,19 @@ Only the forcing-a-failure-at-each-`?` half is still manual.
 
 ## 2. Dangling pipeline when a hot reload's `create_graphics_pipeline` fails
 
+> **Current status (`main` `a5c9fa3`): Still open, broader than graphics.** Both
+> graphics
+> ([`renderer.rs:3043-3085`](../crates/renderer/src/renderer.rs#L3043-L3085)) and
+> compute
+> ([`renderer.rs:3092-3159`](../crates/renderer/src/renderer.rs#L3092-L3159))
+> hot reload swap in the new layout and retire live handles onto `old_pipelines`
+> before pipeline creation succeeds. Contrary to the log-and-continue account
+> below, creation errors propagate as `DrawError` and exit `run_loop`
+> ([`app.rs:57-59`](../crates/mltrs/src/app.rs#L57-L59)), risking double
+> destruction at teardown or stale-handle/wrong-layout draws if rendering
+> continues. Build against the candidate layout, release failed modules/layouts,
+> and commit atomically without aborting the frame. Historical note follows.
+
 **Not debt — an actual correctness bug**, found while surveying §1 and kept
 here so it isn't lost. Unlike §1 this one is use-after-free, not a leak: the
 renderer keeps drawing with a `vk::Pipeline` it has already queued for
@@ -153,23 +181,19 @@ from hot reload anyway.
 leaves the old pipeline live and rendering, with no validation complaints and
 no entry orphaned in `old_pipelines`.
 
-## 3. Remove the legacy `disable_depth_test` flag — **done**
-
-Removed. The flag is gone from `PipelineConfig`, `IndexedPipelineConfig`,
-`PipelineConfigBuilder`, the codegen template, and the `create_pipeline`
-override that let it silently beat `RasterState.depth_test`. Depth state now
-has exactly one spelling.
-
-The two consumers (`examples/sprite_batch.rs`, `examples/space_invaders.rs`)
-migrated to a new `RasterState::no_depth()` constructor. That was a deliberate
-behavior change, not a 1:1 port: the old flag set the depth *test* to disabled
-and never touched `depth_write`, so both examples had been writing depth
-unconditionally (Vulkan honors writes with the test off). `no_depth()` sets
-both, and exists so that pairing is hard to get wrong for the next caller.
-
-Kept numbered so §4/§5 references from other notes stay valid.
-
 ## 4. Duplicate struct names across shared slang modules resolve by silent last-write-wins
+
+> **Current status (`main` `a5c9fa3`): Still open, broader scope.** Bare-name
+> overwrites cover **both structs and enums** across nested namespaces
+> ([`slang-reflection/src/lib.rs:347-380`](../crates/slang-reflection/src/lib.rs#L347-L380)),
+> and distinct Slang load names such as `util/a` and `util/b` collapse to one
+> Rust owner (`util`) before tagging
+> ([`build_tasks.rs:1807-1863`](../crates/cli/src/build_tasks.rs#L1807-L1863),
+> [`1949-1969`](../crates/cli/src/build_tasks.rs#L1949-L1969)), so the
+> `prev_module != module_name` check below is insufficient. Retain both Slang
+> load names, propagate collision errors through the recursive visitor and CLI
+> rather than panicking, and test both distinct and identical Rust owners in
+> isolated negative tests. Monolith paths and inventory below are historical.
 
 **The problem.** The codegen resolves Slang struct names through a single flat
 namespace with no qualification by module. `reflect_shared_module_types`
@@ -252,6 +276,20 @@ and calls `reflect_shared_module_types` directly.
 
 ## 5. Validation and fault injection cannot run in release builds
 
+> **Current status (`main` `a5c9fa3`): Still open, scope expanded.** Renderer
+> validation layers/messenger and `viewport_width` fault injection remain gated
+> on `cfg!(debug_assertions)`, and `headless-sweep.sh` still builds dev binaries
+> ([`renderer.rs:95`](../crates/renderer/src/renderer.rs#L95),
+> [`1778-1782`](../crates/renderer/src/renderer.rs#L1778-L1782); now with two
+> debug/release `create_from_atlas` pairs and a `just release` recipe). In
+> addition, full sweeps now run `gpu_readback`
+> ([`scripts/headless-sweep.sh:211-223`](../scripts/headless-sweep.sh#L211-L223)),
+> which spawns a nested dev `cargo run` whose fixture explicitly rejects release
+> builds
+> ([`fixtures/gpu_readback/src/main.rs:10`](../crates/renderer/fixtures/gpu_readback/src/main.rs#L10));
+> `--release` sweeps must propagate profile and runtime validation into that
+> nested fixture too. Historical entry follows.
+
 **The problem.** Validation is gated by a single compile-time switch,
 `ENABLE_VALIDATION: bool = cfg!(debug_assertions)` (`src/renderer.rs:61`), and
 fault injection piggybacks on it via the `cfg!(debug_assertions) &&` conjunct
@@ -314,6 +352,20 @@ new runtime dependency).
 ---
 
 ## 6. Fresh-environment builds: friction log from the workspace-migration session
+
+> **Current status (`main` `a5c9fa3`): Partially resolved; historical migration
+> log.** Pinned `shader-slang`
+> ([`crates/slang-reflection/Cargo.toml:13`](../crates/slang-reflection/Cargo.toml#L13))
+> extracts vendored prebuilt Slang archives, superseding the local CMake/OptiX
+> build (`§3`) and `$PWD`-relative `SLANG_*` env setup (`§5`). Still open:
+> Linux system packages (e.g. `libasound2-dev` via `sdf_2d` audio) and
+> `cargo-insta` installation remain undocumented in
+> [`README.md:13-30`](../README.md#L13-L30), and workspace dev debuginfo/disk
+> policy ([`Cargo.toml:56-58`](../Cargo.toml#L56-L58)) needs fresh measurement
+> rather than the historical 30 GB / 7 GB figures below. Track slow-sweep
+> timeouts exclusively in
+> [§12](#12-the-sweeps-fixed-timeout-fails-the-two-pipeline-heaviest-examples-on-a-gpu-less-box).
+> Original session log follows.
 
 **Context.** The 2026-08 workspace migration ran in a fresh container (no
 direnv, no display, restricted network via proxy, a fixed disk allowance, 4
@@ -389,138 +441,19 @@ and a slow-machine sweep either passes or fails with a message that says
 
 ---
 
-## 7. The Y-down clip space flip is applied in three different places, none documented
-
-> **Superseded (2026-08-29).** The decision below changed. The renderer records
-> every viewport with negative height, and all three flip mechanisms named
-> here (`reflectY` in the MVP helper, `reflectY` in the fullscreen helper, the
-> swapped orthographic bounds) are gone. The convention is in
-> `docs/coordinates.md`. The rest of this entry is the historical record.
-
-**Context.** Surfaced while upgrading glam 0.30.8 → 0.33.2 (2026-08). The
-upgrade itself is done and is *not* the debt — this entry records what the
-upgrade exposed and deliberately did not fix.
-
-> **Correction (same session).** A first draft of this entry claimed the flip
-> was absent from the shared code and hand-rolled per example. That was wrong,
-> and it was wrong in the direction that would have caused damage: acting on it
-> would have double-flipped six examples. The flip *is* centralized — in two
-> vendored slang modules, below. The draft also read `Vec3::Z` in
-> `viking_room`/`depth_texture` as clip-space compensation; it is the model's
-> orientation. Kept visible rather than silently rewritten, since the
-> mischaracterization is the kind a reader might repeat.
-
-**The problem.** The repo's convention is a **Y-up (`directx`-style)
-projection matrix on the CPU, flipped to Vulkan's Y-down clip space downstream.**
-That is a coherent choice, and consistency with it is the goal. What's missing
-is that "downstream" means three unrelated mechanisms, and no document names
-any of them:
-
-1. **`crates/cli/vendor/mltrs/mvp.slang`** — `MVPMatrices::project` computes
-   `mul(reflectY, this.proj)`, with the Vulkan-tutorial citation inline. This
-   covers `basic_triangle`, `suzanne`, `multi_mesh`, `viking_room`,
-   `depth_texture` and `toon_link`.
-2. **`crates/cli/vendor/mltrs/fullscreen_triangle.slang`** — a *second*,
-   independent `reflectY` producing `centeredCoords`, annotated "OpenGL-style
-   Y-up" against the same struct's Y-down `svPosition`/`texCoord`. Sixteen
-   examples read it; only `gpu_picking` and `ray_marching` invert a projection
-   against it, and for them it is what makes the Y-up matrix correct. The other
-   consumers are 2D SDFs that simply want Y-up math.
-3. **Swapped orthographic bounds** — `examples/sprite_batch/src/main.rs:141`
-   and `examples/space_invaders/src/main.rs:380` pass
-   `bottom = height, top = 0.0`. `Projection` (`projection.slang`) applies no
-   flip of its own, so for these two the swap *is* the flip.
-
-Not a mechanism, listed because a first read mistakes it for one:
-`viking_room`/`depth_texture` pass `Vec3::Z` as the up vector because
-`viking_room.obj` is Z-up — the same reason the spin is `Mat4::from_rotation_z`.
-Unrelated to clip space, and it must not be "fixed".
-
-Whoever writes the next example has to work out which of the three applies
-before their first frame is the right way up, and the answer depends on
-something invisible from the Rust side: whether the shader went through
-`MVPMatrices` or bare `Projection`.
-
-**Why it's tolerable today.** Every example looks right, `just sweep` covers
-them, and the convention is at least *consistent* even if it is unwritten.
-Nothing ships from this repo, so the cost is the next author's time.
-
-**What the glam upgrade changed.** glam 0.33.2 deprecated the whole
-view/projection family (`Mat4::look_at_rh`, `Mat4::perspective_rh`,
-`Mat4::orthographic_lh`, …) and moved it to free functions under
-`glam::camera::{lh,rh}::{view,proj}`, where the `proj` sub-module *names the
-NDC convention*:
-
-| module    | NDC Z   | NDC Y |
-|-----------|---------|-------|
-| `opengl`  | [-1, 1] | Up    |
-| `directx` | [0, 1]  | Up    |
-| `vulkan`  | [0, 1]  | Down  |
-
-`vulkan::perspective` is `directx::perspective` with the Y row negated. The old
-`Mat4::perspective_rh` was Z ∈ [0,1] **Y-up** — i.e. `directx`. The migration
-therefore used `directx::perspective` / `directx::orthographic` /
-`view::look_at_mat4`. Each call site carries a short comment naming *which* of
-the three mechanisms above flips it, because `directx` in a Vulkan renderer
-reads as a mistake otherwise.
-
-Checked rather than assumed: replaying every example's actual arguments through
-both the deprecated method and its replacement gives bit-identical matrices in
-12 of 13 cases. The exception is `ray_marching`'s `far = 1000.0` perspective,
-where the two depth terms differ by exactly 1 ULP (`-1.0001` vs `-1.0000999`,
-relative 1.19e-7). The formula was rearranged — old:
-`r = far / (near - far)`; new: `z_range_inv = 1.0 / (far - near)` then
-`-far * z_range_inv`. Same value mathematically, different rounding. Worst-case
-NDC depth error across that frustum is 1.19e-7, which is one ULP of `f32` near
-1.0 — at the representational floor of the depth buffer, and `ray_marching` only
-feeds the matrix through `(proj * view).inverse()` to reconstruct ray
-directions. Not worth compensating for; worth knowing before someone diffs a
-matrix and thinks something moved.
-
-**Decision (2026-08): keep the `directx`-style convention.** glam 0.33.2 ships
-`camera::rh::proj::vulkan::*`, which would move the flip into the projection
-matrix and let all three mechanisms go away. Considered and declined — the goal
-is internal consistency, and the repo is already consistently Y-up-plus-
-downstream-flip. Switching would mean deleting `reflectY` from `mvp.slang`
-(a vendored engine module, so every consumer's contract, not just the
-examples'), and either growing `FullscreenPosition` with a Y-down centered
-coordinate or flipping `centeredCoords` for the six 2D SDF examples that
-legitimately want it Y-up. Large blast radius, no behavioral win.
-
-**Fix — documentation, not code.** The debt is that the convention is unwritten,
-so record it in `docs/`: CPU builds Y-up (`directx`) projections; the flip is
-applied by `mvp.slang` for `MVPMatrices` shaders, by `fullscreen_triangle.slang`
-for shaders that reconstruct rays from `centeredCoords`, and by swapped
-orthographic bounds for bare-`Projection` 2D shaders. State which one a new
-example inherits, and that a Y-up projection paired with the wrong one is an
-upside-down first frame with no other symptom.
-
-Worth doing at the same time: `fullscreen_triangle.slang` and `mvp.slang`
-each define their own private `reflectY` with no cross-reference, so neither
-tells a reader the other exists.
-
-**Done means.** `docs/` has a section a new example's author can follow to get
-the right orientation on the first frame without reading either slang module;
-the two `reflectY` definitions reference it; and the per-call-site comments in
-`examples/*/src/main.rs` point at it rather than restating it.
-
-**Adjacent, deliberately out of scope.** glam 0.33 made its non-`f32` types
-optional (`default = ["std", "all-types"]`), so the workspace pin could set
-`default-features = false` and drop `f64` plus unused integer widths for a
-compile-time win — the used surface is only `Vec2/3/4`, `UVec4`, `IVec4`,
-`Mat3`, `Mat4`, `Quat`. Separately, `crates/mltrs/Cargo.toml:17` declares glam
-but `crates/mltrs/src/**` contains zero references to it. Neither is worth a
-numbered entry; both are free wins for whoever is next in the neighborhood.
-
-The layout half of the glam contract is *not* debt and must not be disturbed by
-any of the above — see Phase 6 of
-[`vulkan_1_3_migration.md`](archived/vulkan_1_3_migration.md) for the model (sizes
-stable, alignments feature-dependent, never substitute `Vec3A`, and the
-`align_of::<glam::Vec4>() == 16` assert the templates emit to catch a
-transitively-enabled `scalar-math`). The 0.33.2 upgrade left it intact:
-`just shaders` regenerated every example with no diff.
-
 ## 8. The `fixtures/shaders` corpus is hand-maintained copies of example shaders
+
+> **Current status (`main` `a5c9fa3`): Still open, scope changed.** Engine
+> consolidation shrank the corpus from 14 files to 9 (1 `mltrs.slang` + 8
+> example shaders, reducing the "6-file partial win" below to 1 file;
+> [`build_tasks.rs:2255-2282`](../crates/cli/src/build_tasks.rs#L2255-L2282)),
+> and 3 files have already drifted from their sources (`mltrs.slang` comments,
+> [`particle_render.shader.slang:20-25`](../crates/cli/fixtures/shaders/particle_render.shader.slang#L20-L25)
+> quad winding, and `sdf_2d.shader.slang` helpers). Choosing purpose-built
+> fixtures or checked regeneration must also account for unoptimized branching
+> snapshots, Roc codegen tests
+> ([`roc_codegen.rs:1326-1337`](../crates/cli/src/roc_codegen.rs#L1326-L1337)),
+> and CLI compile tests. Historical entry follows.
 
 **Context.** Surfaced while moving the engine slang modules under a `mltrs`
 namespace (2026-08). The refactor is done and is not the debt — this entry
@@ -593,308 +526,20 @@ for a named codegen path, or regenerated by a recipe that fails when it drifts.
 graphics with vertex buffers, vertex-less fullscreen, compute, shared module,
 cross-module import, BDA pointers, enums.
 
-## 9. `pipeline_config` consumes the atlas entry, so a shader can build only one pipeline — **done**
-
-Fixed with option (a) below, `&self` + `Clone`. `pipeline_config` now takes
-`&self` and boxes `self.clone()`; `Clone` is derived on the generated entry
-struct in both templates and across the reflection JSON tree
-(`crates/renderer/src/shaders/json.rs` and its two submodules, plus the
-`check_crate` fixture's stub of the same types). The lifetime is spelled out
-rather than elided — with `&self` present, elision would tie the returned
-config to the atlas entry instead of to the `Resources` it actually borrows —
-so `config_return_type` (`crates/cli/src/build_tasks.rs`) emits `'a`.
-
-`watercolor` lost all 17 `ShaderAtlas::init()` repeats and the comment that
-explained them; it now builds every parity variant from the single `shaders`
-atlas it is handed. `multi_mesh` and `toon_link` lost their per-pipeline
-`Shader::init()` too — `toon_link`'s `build_material_pipelines` takes a
-`&Shader` parameter instead.
-
-Option (b) (`Box` → `Arc` across the four config structs and two pipeline
-structs) was not taken and stays available as a pure renderer-side refactor.
-The reason to reach for it is memory, not ergonomics: (a) unblocked the call
-sites, but each pipeline still holds its own copy of the reflection data, so
-`watercolor`'s 21 pipelines carry 21 copies. That trade was worth taking here
-because (a) is template-local and (b) is not.
-
-Verified beyond the usual `just test` / `just sweep`: hot reload is the
-consumer that keeps the boxed entry alive for the pipeline's whole life, so
-both reload paths were exercised headlessly by editing a `.slang` file
-mid-run — `watercolor`'s `wc_gaussian_blur.compute.slang` (one shader backing
-three pipelines) and `basic_triangle`'s graphics shader (the vertex-description
-readback). Both recompiled and exited 0, i.e. with no validation messages.
-
-Kept numbered so references from other notes stay valid. The original entry
-follows.
-
-**Context.** Surfaced while reading `examples/watercolor/src/main.rs` (2026-08).
-Not a bug — the by-value signature is load-bearing today; this entry records why
-it doesn't have to be.
-
-**The problem.** The generated `pipeline_config` takes `self` and boxes it
-(`crates/cli/templates/shader_atlas_entry.rs.askama:137`,
-`shader_compute_entry.rs.askama:112`):
-
-```rust
-pub fn pipeline_config(self, resources: Resources<'_>) -> ComputePipelineConfig<'_> {
-    // ...
-    ComputePipelineConfig { shader: Box::new(self), /* ... */ }
-}
-```
-
-The owned box is not just a creation-time convenience — `create_compute_pipeline`
-stores it in `ComputeRendererPipeline { shader: config.shader }`
-(`crates/renderer/src/renderer.rs:1238`), and hot reload reads it back for the
-pipeline's whole life: `source_file_name()` (`renderer.rs:1402`, `:1843`,
-`:2630`), `create_from_atlas` on recompile (`:2514`, `:2570`), and the graphics
-path's `vertex_binding_descriptions()` / `vertex_attribute_descriptions()`
-(`:2551-2552`). So the config does need an owned `Box<dyn …>`; taking `self` is
-just the cheapest way to get one.
-
-The consequence at the call site is that `shaders.wc_divergence_compute` is a
-**field move out of the atlas**. Fine once per shader; watercolor builds two
-pipelines per compute shader (ping/pong parity variants) and so re-inits the
-whole atlas to get a second copy — 17 `ShaderAtlas::init()` calls
-(`main.rs:487`, `:532`, `:552-553`, `:576-577`, `:600-601`, `:630-631`, `:652`,
-`:665-666`, `:696`, `:730-731`, `:763`), each re-parsing all 10 reflection JSONs
-(~84 KB), i.e. ~1.4 MB of `serde_json` at startup where ~84 KB would do.
-`multi_mesh:372` and `toon_link:789` hit a milder form of the same thing with a
-bare `Shader::init()`.
-
-**Why it's tolerable today.** It is correct, and the workaround is one line at
-each site with a comment explaining it (`watercolor/src/main.rs:32`). The
-startup cost is real but small in absolute terms, and only watercolor pays it at
-this scale. (§6 notes watercolor's first frame can exceed `SWEEP_TIMEOUT` on a
-4-core lavapipe box, but attributes that to the 10 compute pipeline creations,
-not to JSON parsing — the redundant parses contribute, they are not the cause.)
-
-**Fix — pick one.**
-
-- **(a) `&self` + `Clone`.** `Box::new(self.clone())`. The entry structs hold
-  nothing but `reflection_json`, so this needs `Clone` derived on
-  `ReflectionJson` / `ComputeReflectionJson`
-  (`crates/renderer/src/shaders/json.rs:11,27`, currently
-  `Debug, Serialize, Deserialize`) and on the generated entry struct in both
-  templates. Cheapest change, strictly less work than the `init()` it replaces,
-  but every pipeline still holds its own copy of the reflection data.
-- **(b) `Arc<dyn …>`.** Change the four config structs and the two pipeline
-  structs from `Box` to `Arc` (`crates/renderer/src/renderer/pipeline.rs:174`,
-  `:289`, `:320`, `:377`, `:425`, `:472`) and have `pipeline_config` clone the
-  `Arc`. No duplicated reflection data, wider blast radius, and it changes the
-  atlas entry's own shape (`Arc<Self>` receiver or an `Arc` field).
-
-Either way the signature needs an explicit lifetime, since elision currently
-ties the return type to `self`'s position:
-
-```rust
-pub fn pipeline_config<'a>(&self, resources: Resources<'a>) -> ComputePipelineConfig<'a>
-```
-
-(a) is the better first move: it's a template-local change that unblocks the
-call sites, and (b) stays available afterwards as a pure renderer-side refactor.
-
-**Done means.** `examples/watercolor/src/main.rs` builds all its parity-variant
-pipelines from the single `shaders` atlas with no `ShaderAtlas::init()` repeats,
-and the comment at `main.rs:32` is deleted rather than reworded. `just shaders`
-regenerates every example, `just test` passes with the `mltrs-cli` snapshots
-re-accepted (`cargo insta test --workspace --accept`), `cargo check --workspace
---all-targets` is clean, and `just sweep` still passes — hot reload is the
-consumer that keeps the boxed entry alive, so a manual edit to a watercolor
-`.slang` file while it runs is worth confirming too.
-
-## 10. The codegen emits unformatted Rust and relies on the caller running `cargo fmt`
-
-**Context.** Surfaced while adding the `just mltrs` passthrough recipe
-(`justfile:82`), which runs the cli with arbitrary arguments and — unlike
-`just shaders` — does not append `cargo fmt`. Running
-`just mltrs shaders compile --crate-dir examples/sdf_2d` immediately produced a
-three-file diff in `examples/sdf_2d/src/generated*` against the committed,
-formatted output. Nothing semantic changed: a missing newline at EOF in all
-three files, two blank lines the templates emit, and one line rustfmt wraps
-(`const SHADERS_SOURCE_DIR: &'static str = concat!(…)`).
-
-**The problem.** `write_precompiled_shaders` renders askama templates and writes
-the result verbatim — `write_generated_file`
-(`crates/cli/src/build_tasks.rs:1256`) is a `create_dir_all` plus an
-`fs::write` with no formatting pass. The committed files under
-`examples/*/src/generated/` are formatted only because the two recipes that
-invoke the cli follow it with a whole-workspace `cargo fmt`
-(`justfile:69`, `:77`, and the windows arm at `:103`).
-
-That makes formatting a property of *how the cli was invoked*, not of the cli.
-A consumer following the documented workflow in `CLAUDE.md` —
-`cargo add mltrs`, `mltrs shaders init`, `mltrs shaders compile` — gets
-unformatted files with no newline at EOF, and then gets a spurious diff in
-generated code the first time they run `cargo fmt` on their own crate. The
-generated module is committed by design (that is the whole point of checking in
-`src/generated/`), so the churn lands in their version control.
-
-**Why it's tolerable today.** Only the examples consume the cli, and both
-recipes that drive it format afterwards, so nothing in-repo is visibly wrong.
-The output is valid Rust either way — this is cosmetic churn, not miscompiled
-code.
-
-**Fix — Option A: shell out to `rustfmt` from `write_generated_file`.**
-
-Pipe `source_file.content` into `rustfmt --edition 2024 --emit stdout` on
-stdin and write what comes back. Best-effort: if the binary is missing (rustup's
-minimal profile omits the `rustfmt` component) or exits non-zero, write the raw
-content and warn rather than failing the compile. Piping instead of passing a
-path means a rustfmt failure can never leave a half-written file on disk.
-
-Details that matter:
-
-- **Not `cargo fmt`.** It formats the consumer's entire crate, which is the
-  collateral damage this entry is about — the cli must touch only the files it
-  generates.
-- **`--edition` must be explicit.** rustfmt defaults to edition 2015; the
-  workspace is 2024 (`Cargo.toml:8`).
-- **No env-var override.** Cargo honors `RUSTFMT` for the binary path, but
-  adopting that would collide with the repo rule against `std::env::var` outside
-  `crates/renderer/src/env_config.rs`. Plain `PATH` lookup is the fit here.
-- Once this lands, `just shaders` and `just vendor-shaders` can drop their
-  trailing `cargo fmt`, and `just mltrs` inherits correct output for free.
-
-**Rejected alternatives**, recorded so they aren't re-litigated:
-
-- **`prettyplease` + `syn`** (in-process, hermetic, no toolchain dependency) —
-  ruled out because it drops non-doc `//` comments, and the templates carry
-  load-bearing ones: the `repr(int)` UB explanation
-  (`crates/cli/templates/shader_atlas_entry.rs.askama:51-54`), the glam
-  scalar-math warning, and the descriptor-set-order `NOTE` at `:142`.
-- **Fixing the templates alone** (askama whitespace control `{%-`/`-%}` plus a
-  trailing newline) — kills the specific diffs above with zero dependencies, but
-  cannot match rustfmt's line-wrapping, so a consumer running `cargo fmt` still
-  gets churn. Worth doing anyway as the quality floor for Option A's
-  rustfmt-unavailable fallback path.
-
-**The cost to accept, and it is the reason this is an entry rather than a
-commit.** The snapshot tests glob generated files off disk
-(`crates/cli/src/build_tasks.rs:1806`, `:1973`, both
-`insta::glob!(…, "**/*.{rs,json}")`), so formatting at write time changes every
-`.rs` snapshot — a one-time `cargo insta test -p mltrs-cli --accept` — and
-afterwards those snapshots encode the *local* rustfmt's output. A rustfmt
-version bump could then fail CI on formatting alone. For generated code this
-simple that is unlikely, but whoever takes this should decide knowingly. The
-alternative that avoids it entirely is to snapshot `GeneratedFile.content`
-before the format pass instead of reading the files back from disk, which is a
-larger change to the test's shape.
-
-**Done means.** `mltrs shaders compile` in a bare consumer crate — no justfile,
-no `cargo fmt` — writes files that a subsequent `cargo fmt` leaves byte-identical.
-`just shaders` produces no diff against the committed `examples/*/src/generated/`
-with its `cargo fmt` removed. A `PATH` with no `rustfmt` still compiles
-successfully, with a warning and unformatted-but-valid output.
-
-## 11. Vendored slang modules conflate engine API with example-shared conveniences
-
-**The problem.** `crates/cli/vendor/` holds five slang modules, and
-`mltrs shaders init` writes all five into every consumer's `shaders/source/`
-(`VENDORED_MODULES`, `crates/cli/src/main.rs:65-84`; `just vendor-shaders`,
-`justfile:71-77`, re-seeds all 16 examples). They are delivered as one
-undifferentiated set. They are not one thing:
-
-| module | example crates using it | engine coupling |
-|---|---|---|
-| `addr.slang` | 7 — dragon, gpu_picking, particles, ray_marching, space_invaders, sprite_batch, watercolor | **hard**: mirrors `crates/renderer/src/renderer/addr.rs` |
-| `mvp.slang` | 16 (all) | soft: the `columnMajor` extern |
-| `projection.slang` | 5 — dragon, gpu_picking, ray_marching, space_invaders, sprite_batch | soft: the same extern |
-| `fullscreen_triangle.slang` | 7 — dragon, gpu_picking, koch_curve, ray_marching, sdf_2d, serenity_crt, watercolor | none |
-| `super_sample.slang` | 2 — ray_marching, sdf_2d | none |
-
-`addr.slang` is genuine engine API: its three typealiases have to stay in lockstep
-with `Addr`/`ReadAddr`/`ImmutableAddr` (`crates/renderer/src/renderer/addr.rs:9`,
-`:64`, `:128`), the comments in both files say so, and a consumer could not write
-them correctly on their own. The other four are conveniences that the examples
-happen to share. `MVPMatrices` bakes in one particular model/view/proj triple and
-one Y-flip convention (§7); `superSample` is a twenty-line unrolled loop that
-touches nothing engine-owned. Shipping them through `shaders init` presents them
-as engine contract, which means a change to a convenience utility is a breaking
-change to every consumer's source tree.
-
-The mirror image of the same gap: the modules that examples *actually* share are
-duplicated by hand with no mechanism at all. `ray_march.slang` lives in dragon and
-ray_marching; `ray_march_camera.slang` in dragon, gpu_picking and ray_marching.
-Byte-identical today (md5-verified, 2026-08), but nothing makes them stay that way.
-The single-crate shared modules — `dragon_curve`, `gpu_picking_common`, `particle`,
-`tev`, `watercolor_common` — are not duplicated and are not part of this.
-
-So one mechanism vendors things that don't need vendoring, and nothing covers the
-things that are in fact being copied.
-
-**Why it's tolerable today.** Nothing ships from this repo and there is no outside
-consumer, so the oversized public surface costs nothing yet. Every example's seeded
-`mltrs/` copy is byte-identical to `crates/cli/vendor/` (verified 2026-08), and the
-hand-duplicated example modules are two files across three crates. The bill arrives
-the first time an external consumer pins against `MVPMatrices`, or the first time
-one of those two files is edited in one crate and not the others.
-
-**Two things a split does *not* fix, both worth knowing before starting.**
-
-1. **`columnMajor` stays engine API even if `MVPMatrices` doesn't.** Both
-   `mvp.slang:8` and `projection.slang:8` declare
-   `extern static const bool columnMajor`, and the value comes from a module the
-   renderer *generates at compile time*: `load_cpu_constants_module`
-   (`crates/renderer/src/shaders.rs:23-35`) emits
-   `export static const bool columnMajor = …` inside `namespace mltrs`, driven by
-   `MATRIX_LAYOUT` (`shaders.rs:14`). Demoting those two modules to the examples
-   side does not decouple them — it just moves the coupling somewhere less
-   visible. Either the extern becomes documented public API in its own right, or
-   `mvp`/`projection` keep a foot in the engine set.
-2. **It buys no namespace isolation.** Reflection records type names *unqualified*
-   into a flat map, so every public struct/enum name must still be unique across a
-   crate's entire `shaders/source/` regardless of which side it came from — see §4,
-   which is the same flat-map hazard one level up. The win here is API surface and
-   churn control, not scoping.
-
-**Fix — two delivery paths instead of one.**
-
-- **Engine set**, staying in `VENDORED_MODULES` with `mltrs shaders init` as its
-  delivery: `addr.slang`, plus whatever the `columnMajor` extern forces to come
-  along. This is the set the engine promises to keep stable.
-- **Examples set**, delivered by a separate recipe (`just sync-example-shaders` or
-  similar) from a single in-repo home, never written into a consumer project. It
-  should cover both the demoted engine modules and the already-hand-duplicated
-  `ray_march.slang` / `ray_march_camera.slang` — absorbing those is the concrete
-  payoff, since they get a source of truth they have never had.
-
-Mechanical consequences to plan for: `VENDORED_MODULES` becomes two lists, and
-`LEGACY_MODULES` (`crates/cli/src/main.rs:88-94`) — which *deletes* stale
-pre-namespace copies — needs a story for files that change sides, since a demoted
-module left behind in a consumer's `shaders/source/` is exactly the case it exists
-to clean up. The `mltrs.slang` prelude (`crates/cli/vendor/mltrs.slang`)
-`__exported import`s all five, so dropping any changes what `import mltrs;` yields
-and every affected example's imports move with it. `just vendor-shaders` grows a
-second loop rather than being replaced — the examples need both mechanisms.
-
-Whichever way it lands, the new recipe wants the drift check that §8(b) describes:
-copies with a source of truth and no verification are what this entry is about.
-
-**Interaction with §8.** §8's cheap partial win is adding
-`crates/cli/fixtures/shaders` to the `shaders init` loop, retiring 6 of its 14
-hand-maintained copies. If modules leave the init set that win shrinks to whatever
-stays vendored, and the fixture copies of the demoted modules have to come from the
-new mechanism instead. Doing §8 first is fine; doing this first means §8's partial
-win has to be re-scoped. Related: `fullscreen_triangle.slang` carries its own
-`reflectY` (`:26-29`) independent of `mvp.slang`'s, already flagged in §7 — if
-those two modules end up on opposite sides of the split, §7's "neither module tells
-a reader the other exists" gets meaningfully worse, so land §7's documentation
-first or at the same time.
-
-**Open question, left visible rather than resolved.** Whether `mvp`/`projection`
-can honestly be demoted at all given the `columnMajor` coupling. The clean split
-may be `addr` + `mvp` + `projection` as engine, `fullscreen_triangle` +
-`super_sample` as examples — which is a smaller win, but an honest one.
-
-**Done means.** `mltrs shaders init` in a bare consumer crate writes only the
-modules the engine is prepared to keep stable, and each one's docs say why it is
-engine API. The example-shared modules have exactly one in-repo source of truth and
-a recipe that regenerates every copy from it. Editing a copy in place is caught —
-by that recipe or by `just pre-commit` — rather than committed. `just shaders` and
-`just test` pass with the examples' imports updated for whatever left the `mltrs`
-prelude.
-
 ## 12. The sweep's fixed timeout fails the two pipeline-heaviest examples on a GPU-less box
+
+> **Current status (`main` `a5c9fa3`): Still open; remeasure after `watercolor`'s
+> graph migration.** `headless-sweep.sh` keeps fixed 10s/5s budgets, labels any
+> `143 | 137` exit `FAIL(no clean teardown)`
+> ([`scripts/headless-sweep.sh:300-317`](../scripts/headless-sweep.sh#L300-L317)),
+> and pins `VK_ICD_FILENAMES` to lavapipe on every host
+> ([`scripts/headless-sweep.sh:40-54`](../scripts/headless-sweep.sh#L40-L54),
+> ruling out proposal 2's separate GPU budget). `watercolor` now builds 11
+> pipelines rather than 21 parity variants
+> ([`examples/watercolor/src/main.rs:388-490`](../examples/watercolor/src/main.rs#L388-L490)),
+> while `multi_mesh` still builds 17; honest signal diagnostics need explicit
+> startup/running/teardown phase tracking (`app.rs` counts draw returns before
+> `drain_gpu`). Historical timings follow.
 
 **Context.** Measured in a fresh container (4 cores, no GPU, lavapipe
 `llvmpipe (LLVM 20.1.2, 256 bits)` as the only working ICD) while investigating
@@ -979,6 +624,20 @@ for a startup that ran out of time. `just sweep-self-test` does not depend on
 page-cache warmth.
 
 ## 13. The engine cannot screenshot itself, so the gate for validation-invisible bugs is external tooling
+
+> **Current status (`main` `a5c9fa3`): Still open.** `headless-sweep.sh` now runs
+> `gpu_readback`
+> ([`scripts/headless-sweep.sh:215-227`](../scripts/headless-sweep.sh#L215-L227))
+> to check typed compute buffer values, narrowing non-visual BDA gaps, but no F12
+> or `VKR_CAPTURE_FRAME` color PNG capture exists (`BLIT`-only resolve barriers
+> remain at
+> [`renderer.rs:2269-2288`](../crates/renderer/src/renderer.rs#L2269-L2288)).
+> Beyond the sketch below, interactive F12 must manage buffer completion and
+> swapchain recreation without exit-time `drain_gpu()`, and `render_extent`
+> scales with display size
+> ([`renderer.rs:241-246`](../crates/renderer/src/renderer.rs#L241-L246)) so
+> pre-upscale capture alone does not equalize window dimensions. Historical entry
+> follows.
 
 **Context.** Written after Phase 6 of
 [`bindless_textures.md`](bindless_textures.md) (2026-08), which is the fourth
@@ -1097,6 +756,17 @@ looked.
 
 ## 14. Multiple `ParameterBlock` globals are supported end-to-end but never exercised
 
+> **Current status (`main` `a5c9fa3`): Still open.** Tracked shaders and fixtures
+> still declare at most one `ParameterBlock<...>`. In `create_descriptor_sets`
+> ([`renderer.rs:4640-4760`](../crates/renderer/src/renderer.rs#L4640-L4760)),
+> three per-kind indices (uniform buffers, textures, storage images) span sets;
+> short slices already panic and end-count assertions catch surplus entries but
+> cannot detect same-kind ordering swaps across blocks, so pair the two-block
+> alignment fixture
+> ([`build_tasks.rs:3072-3159`](../crates/cli/src/build_tasks.rs#L3072-L3159))
+> with binding-identity or distinguishable-resource checks. Historical entry
+> follows.
+
 **The problem.** Reflection accepts any number of `ParameterBlock<T>` globals
 per shader, and the whole pipeline behind that is deliberately multi-set aware —
 yet **no shader in the workspace declares more than one**. Counted across every
@@ -1182,6 +852,20 @@ flat vectors and the set layouts disagree. The `Resources` ordering comment in
 the reader to take it on faith.
 
 ## 15. `Game::draw` takes `&mut self`, so a frame-scoped GPU address can be stashed across frames
+
+> **Current status (`main` `a5c9fa3`): Partially resolved.** Option 3 shipped via
+> `create_singleton_buffer`
+> ([`renderer.rs:1147-1168`](../crates/renderer/src/renderer.rs#L1147-L1168),
+> used e.g. by `toon_link` skinning), giving static data stable allocation-scoped
+> addresses. Per-frame ring accessors
+> ([`renderer.rs:5804-5852`](../crates/renderer/src/renderer.rs#L5804-L5852);
+> `write_storage` is now `write_cpu_updated`) remain undocumented and cacheable
+> across `Game::draw(&mut self, ...)`. Because `mltrs-render-graph` shares one
+> `Copy` address family with `pub from_raw` / `to_raw` across singleton and frame
+> origins
+> ([`render-graph/src/addr.rs:8-36`](../crates/render-graph/src/addr.rs#L8-L36)),
+> docs and any compile-time branding must distinguish both origins. Historical
+> entry follows.
 
 **Context.** Raised while landing Phase 7c of
 [`bindless_textures.md`](bindless_textures.md) (2026-08-09), as a question about
@@ -1271,6 +955,19 @@ exactly one frame and must not be cached, which today none of them do.
 
 ## 16. Typed device-address minting is split across two layers
 
+> **Current status (`main` `a5c9fa3`): Still open, cross-crate scope.** `Addr`,
+> `ReadAddr`, and `ImmutableAddr` moved to `mltrs-render-graph` with **public**
+> `from_raw`
+> ([`render-graph/src/addr.rs:61-84`](../crates/render-graph/src/addr.rs#L61-L84)),
+> and raw addresses are now minted by `Gpu` (`GpuOnly` renamed `GpuUpdated`),
+> `StorageBufferStorage`, `dispatch_readback`
+> ([`renderer.rs:2777-2793`](../crates/renderer/src/renderer.rs#L2777-L2793)),
+> and render-graph execution
+> ([`render-graph/src/runtime.rs:680-699`](../crates/render-graph/src/runtime.rs#L680-L699)).
+> Because Rust's `pub(in ...)` cannot cross crates, the `storage_buffer`-only
+> visibility fix below no longer applies; decide the public construction boundary
+> across `mltrs-render-graph` and `mltrs-renderer`. Historical entry follows.
+
 **Context.** Phase 7c of [`bindless_textures.md`](bindless_textures.md)
 (2026-08-09) needed `ImmutableAddr` minting from *two* surfaces — `Gpu` inside
 the submit closure and `FrameRenderer` at queue time — and de-duplicating them
@@ -1356,6 +1053,19 @@ and `just sweep` still passes, since this is behaviour-preserving throughout.
 
 ## 17. Picking is a second rendering path rather than a pass, so every new capability must be re-implemented or refused
 
+> **Current status (`main` `a5c9fa3`): Partially resolved, core duplication still
+> open.** Push refusal is now type-checked (`NoPush`) and `mltrs-render-graph`
+> exposes `picking()` alongside ordinary draws
+> ([`render-graph/src/runtime.rs:1207-1215`](../crates/render-graph/src/runtime.rs#L1207-L1215)),
+> lifting universal queue exclusion for graph callers. However, graph lowering
+> still feeds a singleton `PickingDrawConfig` side channel
+> ([`graph_backend.rs:197-210`](../crates/renderer/src/renderer/graph_backend.rs#L197-L210))
+> into the bespoke `PickingPipelineHandle`, duplicated descriptor lookup, and
+> hardcoded-triangle recorder, while `examples/gpu_picking` still calls legacy
+> `draw_vertex_count_with_picking`
+> ([`renderer.rs:6310-6338`](../crates/renderer/src/renderer.rs#L6310-L6338));
+> unifying picking as a real graphics pass remains open. Historical entry follows.
+
 **Context.** Phase 8 of [`bindless_textures.md`](bindless_textures.md)
 (2026-08-11) added per-draw push constants, and could not give them to picking.
 The result is an `anyhow::ensure!` in `create_picking_pipeline`
@@ -1432,6 +1142,19 @@ themselves rather than being relocated. `gpu_picking` still picks, and
 
 ## 18. Reference-counted handles instead of copied buffer slot keys
 
+> **Current status (`main` `a5c9fa3`): Still open.** `validate_buffers` still
+> checks split buffer slot keys (`CpuUpdatedSlot`, `GpuUpdatedSlot`,
+> `ImmutableSlot`, singleton, index) on every `execute`
+> ([`render-graph/src/runtime.rs:1755-1796`](../crates/render-graph/src/runtime.rs#L1755-L1796)),
+> though dropping a Rust handle in `mltrs-renderer` does not currently free its
+> registry slot until teardown
+> ([`graph_backend.rs:61-83`](../crates/renderer/src/renderer/graph_backend.rs#L61-L83);
+> only fake-backend tests flip liveness today). Deleting `validate_buffers`
+> requires defining backend-backed refcounted ownership and reclamation across
+> all buffer kinds while preserving staged-write checks and index counts
+> ([`render-graph/src/backend.rs:64-79`](../crates/render-graph/src/backend.rs#L64-L79)).
+> Original note follows.
+
 Address the TODO on `PreparedRenderGraph::validate_buffers` in
 `crates/render-graph/src/runtime.rs`. The graph captures `Copy` slot keys
 (`UniformSlot`, `StorageSlot`, …) instead of references to owned handles, so
@@ -1444,6 +1167,17 @@ them is alive.
 `validate_buffers` and the `FrameLookup` liveness methods delete.
 
 ## 19. Borrow upload frame inputs instead of cloning into a Vec
+
+> **Current status (`main` `a5c9fa3`): Still open as described**
+> ([`render-graph/src/runtime.rs:737-743`](../crates/render-graph/src/runtime.rs#L737-L743),
+> [`1237-1259`](../crates/render-graph/src/runtime.rs#L1237-L1259);
+> [`examples/ray_marching/src/main.rs:173-206`](../examples/ray_marching/src/main.rs#L173-L206)).
+> Scope detail for acceptance: migrating `GraphNode::Frame` to a borrowing GAT
+> must also propagate through `Vec`/array graph compositions
+> ([`runtime.rs:1274-1401`](../crates/render-graph/src/runtime.rs#L1274-L1401))
+> and dynamic nodes
+> ([`runtime/dynamic.rs:142`](../crates/render-graph/src/runtime/dynamic.rs#L142))
+> alongside tuples, `repeat`, and `Option`.
 
 **The problem.** `UploadNode<T>` in `crates/render-graph/src/runtime.rs`
 defines `GraphNode::Frame` as `Vec<T>`. This forces `frame_inputs` in
@@ -1469,145 +1203,18 @@ optional nodes. Update the example's test that currently requires a cloned
 snapshot to verify current-frame values and staging ownership instead, and
 verify that submitted upload bytes remain valid after the input borrow ends.
 
-## 20. Remove the placeholder VertexDescription implementation on VertexBytes
-
-**The problem.** In
-[vertex_description.rs](../crates/renderer/src/renderer/vertex_description.rs#L17),
-VertexBytes implements VertexDescription with empty binding and attribute
-descriptions solely to satisfy pipeline config bounds. It also implements
-GPUWrite despite being a zero-sized marker. The generic builder consequently
-exposes typed operations such as `with_vertices(Vec<VertexBytes>, ...)` that
-do not describe a meaningful vertex upload.
-
-**Why it's tolerable today.** Pipeline creation takes its actual layout from
-the shader entry. RuntimeShader supplies descriptions derived from reflection,
-and the intended packed-byte path checks the byte count against the shader's
-stride. The empty methods do not configure that pipeline. Their non-use is a
-convention, however, and the trait implementation advertises a false contract.
-
-**Fix.** Follow the revised option 2 in
-[Vertex input types and independent mesh binding](vertex_input_and_mesh_binding.md).
-Erase owned upload storage behind a private implementation while retaining a
-typed vertex-interface witness in public configs and graphics handles. Give
-runtime packed data its own construction path and remove VertexBytes. Put
-layout/upload bounds on actual vertex operations, not interface markers.
-Preserve the interface information needed for the near-term independent
-pipeline/mesh binding work; removing all vertex identity from the returned
-handle is not the chosen design.
-
-**Done means.** VertexBytes and its placeholder trait implementations are gone;
-packed data cannot access typed vertex/mesh methods; typed builders still check
-matching vertices and meshes; typed configs and returned handles retain their
-vertex interface. Generated Rust and the later Roc host use the revised API,
-with compile checks and rendering validation covering the affected paths.
-Independent draw-time mesh binding is Phase 2 of the linked plan and is tracked
-separately from completion of this immediate cleanup.
-
-**Status (Phase 1 implemented).** VertexBytes and the NoVertex
-VertexDescription/GPUWrite impls are deleted. Configs and returned
-`GraphicsPipelineHandle`s carry `TypedVertex<V>`, `RuntimeVertex`, or `NoVertex`;
-packed data goes through `PipelineConfigBuilder::build_indexed_bytes`, which
-has no typed methods. Typed vertices are owned by a private upload object that
-keeps `V: GPUWrite` on its impl. `create_pipeline` checks a typed interface's
-layout against the shader entry, and a vertex-count config against a shader
-without vertex input, before allocating. Compile cases in
-`crates/renderer/fixtures/api_compile` cover the typed, runtime, and relabeling
-restrictions. Still open: the Roc host branches above this one need the same
-builder and handle migration, and Phase 2 (independent mesh binding).
-
-## 21. A vertex struct with no attribute fields becomes a zero-stride indexed input
-
-**The problem.** The renderer has three representations of "this shader has no
-vertex input":
-
-- [vertex_layout.rs](../crates/slang-reflection/src/json/vertex_layout.rs#L71)
-  returns `None` when the vertex entry point takes no struct parameter.
-- The same function returns `Some(VertexLayout { stride: 0, attributes: [] })`
-  when the entry point takes a struct and every field is skipped. Skipped
-  fields are semantic vectors without a binding and resources
-  ([line 121](../crates/slang-reflection/src/json/vertex_layout.rs#L121)).
-  The stride is `align_to(0, 16)`, which is 0.
-- `PipelineConfig::validate_vertex_input` in
-  [pipeline.rs](../crates/renderer/src/renderer/pipeline.rs#L544) reads the
-  first binding's stride with `.unwrap_or(0)`. A shader without bindings and a
-  binding with stride 0 give the same value.
-
-The second representation gives a shader that reads no vertex data an indexed
-interface:
-
-- `RuntimeShader` emits one binding with stride 0 and no attributes.
-- Codegen sets `vertex_type_name` for any struct parameter
-  ([build_tasks.rs](../crates/cli/src/build_tasks.rs#L365)). It generates a
-  zero-field `#[repr(C, align(16))]` struct. Its `size_of` is 0, so its binding
-  stride is 0 and the generated size assertion passes.
-- `build_vertex_count` is not generated. A hand-built vertex-count config is
-  rejected because `shader_bindings` is not empty.
-- `build_indexed_bytes` is rejected with "vertex stride 0", the same message as
-  a shader without vertex input.
-- A typed config passes the layout check, because both sides have one stride-0
-  binding and no attributes. `with_vertices` with a nonempty `Vec` of the
-  zero-sized type passes the emptiness check. `create_vertex_buffer` then
-  creates a 0-byte buffer. Vulkan requires `VkBufferCreateInfo::size` to be
-  greater than 0.
-
-The shader itself is valid Slang. A pipeline with a stride-0 binding that no
-attribute reads is valid Vulkan. Only the classification is wrong.
-
-**Why it's tolerable today.** No example declares such a struct. Scalar
-system-value fields, the usual contents of such a struct, panic in reflection
-first (entry 22). The remaining inputs are a struct of only resources, a
-semantic vector without a binding, or an empty struct. No test confirms that
-Slang reflects any of these as a vertex struct parameter.
-
-**Fix.** Give "no vertex input" one representation, decided where the layout is
-computed:
-
-- Either `vertex_layout` returns `None` when no field becomes an attribute, and
-  codegen emits `build_vertex_count` and `NoVertex` for that shader,
-- or reflection rejects the struct with an error that names the entry point.
-
-Expose the layout from `ShaderAtlasEntry` as `Option<VertexLayout>` (or an enum
-with a no-input variant), not only as flattened Vulkan vectors.
-`RuntimeShader::vertex_stride` already returns `Option<u32>`. Remove the
-`.unwrap_or(0)` in `validate_vertex_input`, and give the no-input case its own
-error message.
-
-**Done means.** A stride of 0 never stands for "no vertex input". A vertex
-struct with no attribute fields produces either a vertex-count config or a
-reflection error. A reflection fixture covers that shader. The packed-bytes
-check reports a shader without vertex input separately from a stride mismatch.
-
-## 22. A scalar system-value field in a vertex struct panics reflection
-
-**The problem.** In
-[reflection/parameters.rs](../crates/slang-reflection/src/reflection/parameters.rs#L332),
-a scalar struct field is reflected with `binding: binding.unwrap()`. A
-system-value field, such as `uint id : SV_VertexID`, has no binding: the vector
-branch of the same match maps `(None, Some(semantic))` to
-`VectorStructField::Semantic`. `param_binding` returns `None` for
-`ParameterCategory::None`, and it reaches `todo!()` for categories it does not
-handle. A vertex input struct with a scalar system-value field therefore panics
-during `mltrs shaders compile`, instead of producing a skipped field or an error.
-Vertex-stage system values are scalars: `SV_VertexID`, `SV_InstanceID`, and
-the draw-index and base-vertex values. This analysis comes from reading the
-code. No test reproduces the panic.
-
-**Why it's tolerable today.** Examples pass system values as scalar entry point
-parameters, which reflect as `ScalarEntryPointParameter::Semantic`. No example
-puts a system value inside a vertex input struct.
-
-**Fix.** Add a semantic scalar struct field variant, parallel to
-`SemanticVectorStructField`, and skip it in `vertex_layout` the same way. If
-the field is unsupported, return an `anyhow` error that names the field and the
-semantic. Replace the `todo!()` in `param_binding` with an error for the same
-reason.
-
-**Done means.** A reflection fixture with a vertex struct that mixes bound
-attributes and a scalar system value compiles. The system value is absent from
-the vertex layout. A struct with only system values follows the rule chosen in
-entry 21. No reflection path panics on a valid shader input.
-
 ## 23. Profile zeroed-holes packing vs. step-by-step `AssemblyProgram` splicing for split uniform/push blocks
+
+> **Current status (`main` `a5c9fa3`): Still open, deferred.** Contrary to the
+> present-tense framing below, `AssemblyProgram` currently builds test-driven
+> step plans
+> ([`runtime/compile.rs:74-146`](../crates/render-graph/src/runtime/compile.rs#L74-L146))
+> rather than running in `PreparedRenderGraph::execute`
+> ([`render-graph/src/runtime.rs:1788-1826`](../crates/render-graph/src/runtime.rs#L1788-L1826)),
+> and `roc-platform` draws one hardcoded triangle via `write_uniform`
+> ([`roc-platform/src/game.rs:68-80`](../roc-platform/src/game.rs#L68-L80)). Wire
+> assembly into execution and build a multi-draw Roc scene before profiling
+> scatter costs. Historical entry follows.
 
 **The problem.** When a shader parameter block or push constant block is split
 into a per-frame `Data` half and a build-time `Bindings` half (for dynamic/Roc
@@ -1639,6 +1246,18 @@ is fast enough (closing the item) or replaces `FrameBytes` scatter steps with
 direct-offset packing backed by layout tests.
 
 ## 24. Runtime flag for dev-time bounds and resource validation in prebuilt hosts
+
+> **Current status (`main` `a5c9fa3`): Still open, scope changed.**
+> `validate_indices` already implements the bounds scan
+> ([`index_buffer.rs:92-122`](../crates/renderer/src/renderer/index_buffer.rs#L92-L122)),
+> but `create_index_buffer` hardcodes `cfg!(debug_assertions)`
+> ([`renderer.rs:1340-1345`](../crates/renderer/src/renderer.rs#L1340-L1345)) and
+> `EnvConfig` lacks a runtime switch for the prebuilt release `roc-platform`
+> host. The `RenderGraphValidate.roc` fallback below does not exist today (Rust
+> `BasicTriangle` owns the hardcoded `[0, 1, 2]` indices at
+> [`roc-platform/src/game.rs:45-52`](../roc-platform/src/game.rs#L45-L52));
+> verify the runtime flag via a controlled invalid-input fixture until Roc
+> exposes a resource API. Historical entry follows.
 
 **The problem.** In Rust, dev-only checks—such as validating at index buffer
 creation time that every index in `indices` is `< vertex_count` for vertex

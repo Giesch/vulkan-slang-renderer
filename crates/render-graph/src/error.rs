@@ -67,14 +67,15 @@ pub struct UniformBufferDropped {
     pub slot: usize,
 }
 
-/// A storage or singleton buffer the graph captured at construction is no
-/// longer live.
+/// A storage, singleton, or index buffer captured by the graph at construction
+/// is no longer live.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("render graph: {name} ({kind}, slot {slot}) was dropped")]
 pub struct BufferDropped {
     /// The buffer's declared graph name.
     pub name: String,
-    /// The buffer family: `GpuUpdatedFlight`, `Singleton`, `Immutable` or `Storage`.
+    /// The buffer family: `GpuUpdatedFlight`, `Singleton`, `Immutable`,
+    /// `Storage`, or `Index`.
     pub kind: &'static str,
     pub slot: usize,
 }
@@ -110,16 +111,18 @@ pub struct UniformSizeMismatch {
     pub expected: u32,
 }
 
-/// A dynamic node's index range does not fit its pipeline's index source.
+/// A draw's index range exceeds its live index buffer's bounds.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error(
     "render graph: index range [{first_index}, {first_index} + {index_count}) \
-     is out of bounds (index count {whole})"
+     is out of bounds for index buffer {index_buffer} ({whole} indices)"
 )]
 pub struct IndexRangeOutOfBounds {
+    /// The index buffer's slot.
+    pub index_buffer: usize,
     pub first_index: u32,
     pub index_count: u32,
-    /// The pipeline's whole index count.
+    /// Total number of indices in the live index buffer.
     pub whole: u32,
 }
 

@@ -125,9 +125,9 @@ pub enum UnsupportedEntryPointParameter {
     /// constant range.
     #[error(
         "entry point parameter '{parameter_name}' on '{entry_point_name}': a uniform \
-        entry point parameter is promoted to an implicit push constant range that no \
-        generated code writes; declare a [[vk::push_constant]] ConstantBuffer<T> \
-        global instead"
+        entry point parameter is converted to an implicit push constant ignored by \
+        generated code; use a single [[vk::push_constant]] ConstantBuffer<T> global \
+        instead"
     )]
     Uniform {
         parameter_name: String,
@@ -138,9 +138,8 @@ pub enum UnsupportedEntryPointParameter {
     /// set of its own.
     #[error(
         "entry point parameter '{parameter_name}' on '{entry_point_name}': a parameter \
-        bound as {category} is a descriptor that nothing binds, and it takes a descriptor \
-        set of its own — which shifts the set index of every ParameterBlock after it; \
-        declare it in a ParameterBlock<T> global instead"
+        in category {category} is left unbound and breaks other bindings; add it to a \
+        global ParameterBlock<T> instead"
     )]
     Descriptor {
         parameter_name: String,
@@ -148,6 +147,24 @@ pub enum UnsupportedEntryPointParameter {
         /// slang's parameter category, as its `Debug` text.
         category: String,
     },
+}
+
+/// A vertex entry point takes a varying struct parameter. Fixed-function
+/// vertex input is not supported; vertex data is pulled from a buffer device
+/// address instead.
+#[derive(Debug, thiserror::Error)]
+#[error(
+    "vertex entry point '{entry_point_name}' takes the varying struct parameter \
+    '{parameter_name}' ({type_name}); vertex input structs are not supported. Accept \
+    `uint vertexId : SV_VertexID` instead, and pull the {type_name} through a \
+    `mltrs::ImmutableAddr<{type_name}>`, `mltrs::ReadAddr<{type_name}>`, or \
+    `mltrs::Addr<{type_name}>` field of a ParameterBlock or push constant block, \
+    indexed by vertexId"
+)]
+pub struct VertexStructInput {
+    pub entry_point_name: String,
+    pub parameter_name: String,
+    pub type_name: String,
 }
 
 /// A global parameter that is neither a `ParameterBlock<T>` nor a
@@ -195,7 +212,7 @@ pub enum UniformOnlyFieldKind {
 }
 
 /// An enum, array or texture handle field outside a uniform or pointee
-/// struct, eg. as a vertex input.
+/// struct, eg. as a varying input.
 #[derive(Debug, thiserror::Error)]
 pub struct FieldOutsideUniformLayout {
     pub field_name: String,
@@ -209,7 +226,7 @@ impl fmt::Display for FieldOutsideUniformLayout {
             UniformOnlyFieldKind::Enum => write!(
                 f,
                 "enum field '{field_name}': enums are only supported in \
-                uniform/pointee struct fields, not vertex inputs"
+                uniform/pointee struct fields, not varying inputs"
             ),
             UniformOnlyFieldKind::Array => write!(
                 f,
@@ -219,7 +236,7 @@ impl fmt::Display for FieldOutsideUniformLayout {
             UniformOnlyFieldKind::DescriptorHandle => write!(
                 f,
                 "handle field '{field_name}': texture handles are only supported in \
-                uniform/pointee struct fields, not vertex inputs"
+                uniform/pointee struct fields, not varying inputs"
             ),
         }
     }
@@ -433,6 +450,7 @@ pub type ReflectionErrors = (
     MissingEntryPoint,
     UnexpectedEntryPointStage,
     UnsupportedEntryPointParameter,
+    VertexStructInput,
     UnsupportedGlobalParameter,
     InvalidPushConstantBlock,
     FieldOutsideUniformLayout,
@@ -456,6 +474,7 @@ pub type PrepareShaderErrors = (
     MissingEntryPoint,
     UnexpectedEntryPointStage,
     UnsupportedEntryPointParameter,
+    VertexStructInput,
     UnsupportedGlobalParameter,
     InvalidPushConstantBlock,
     FieldOutsideUniformLayout,
