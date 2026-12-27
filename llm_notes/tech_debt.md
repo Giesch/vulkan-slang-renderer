@@ -43,6 +43,7 @@ Each entry states what's wrong, why it's tolerable today, and what "done" means.
 - **19.** [Borrow upload frame inputs instead of cloning into a Vec](#19-borrow-upload-frame-inputs-instead-of-cloning-into-a-vec) — unnecessary per-frame allocation and copy
 - **23.** [Profile zeroed-holes packing vs. step-by-step `AssemblyProgram` splicing for split uniform/push blocks](#23-profile-zeroed-holes-packing-vs-step-by-step-assemblyprogram-splicing-for-split-uniformpush-blocks) — **open, deferred**: `AssemblyProgram` is not yet wired into frame execution or exercised by a multi-draw Roc scene
 - **24.** [Runtime flag for dev-time bounds and resource validation in prebuilt hosts](#24-runtime-flag-for-dev-time-bounds-and-resource-validation-in-prebuilt-hosts) — **open, scope changed**: the index bounds scan is selected by `cfg!(debug_assertions)`, while the `RenderGraphValidate.roc` fallback does not exist today
+- **25.** [`GPURead::read_gpu` implementations each hand-roll their deserialization](#25-gpureadread_gpu-implementations-each-hand-roll-their-deserialization) — **open**: runtime codecs and generated decoders duplicate length checks, report inconsistent type names in errors, and omit error locations
 
 ## 1. Vulkan objects leak when an init function fails partway
 
@@ -1286,3 +1287,48 @@ checks in Roc validation when vertex and index counts are known in Roc.
 out-of-bounds vertex index at index-buffer / graph setup time without
 recompiling the platform host, and disabling it in release skips the $O(N)$
 index scan.
+
+## 25. `GPURead::read_gpu` implementations each hand-roll their deserialization
+
+**The problem.** Every `GPURead` implementation slices bytes, checks lengths,
+and builds errors on its own. The scalar, array, vector, and matrix codecs in
+[`gpu_read.rs`](../crates/renderer/src/renderer/gpu_read.rs) and the generated
+struct and enum decoders from
+[`gpu_read.rs.askama`](../crates/cli/templates/gpu_read.rs.askama) share a
+trait, not common decoding logic:
+
+- **Length checks.** Scalars, arrays, and vectors call private `check_len`,
+  generated structs inline a copy of it, and matrices and enums rely on their
+  inner array or tag read. Scalars and arrays also handle a second, unreachable
+  length mismatch when converting to a fixed-size array.
+- **Type names in errors.** `check_len` uses `std::any::type_name`, whereas
+  generated decoders embed a short string literal. Wrong-length errors report
+  `Mat4` as `[f32; 16]` and enums as their tag type.
+- **No location.** A bad enum tag inside a nested struct or array names the enum
+  type, not the field, element index, or byte offset.
+- **Field reads are strings.** `read_fields` in
+  [`build_tasks.rs`](../crates/cli/src/build_tasks.rs) formats a literal byte
+  range per field and special-cases `glam::Vec3`. `Vec3` has no `GPURead`
+  implementation because its size (12) differs from its std430 array stride
+  (16), and `GPU_SIZE` stands for both.
+
+**Why it's tolerable today.** Decoding is checked and never reinterprets raw
+bytes as Rust values. Tests cover the runtime codecs, generated output, and
+compiled decoders. The only runtime caller is `Renderer::dispatch_readback`, a
+blocking diagnostic path, so neither the duplication nor the vague errors affect
+a frame loop. This came up while migrating errors to `eros` in PR #45 and was
+left out of scope there.
+
+**Fix.** Move all implementations onto one decoding path. One option is a small
+byte-slice reader (for example, `GpuReader`) that owns the length check, reads
+typed fields at reflected offsets, and tracks the current field or element for
+errors; generated decoders would then only list fields and offsets. At the same
+time, decide whether to split value size from array stride so `Vec3` no longer
+needs a special case. Keep explicit reflected offsets, zeroed Rust padding, enum
+tag validation, and the exclusion of address and handle types.
+
+**Done means.** Runtime codecs and generated decoders share one length-check and
+error-construction path, with no copy in the template. Type names in errors are
+consistent across scalars, vectors, matrices, enums, and structs. A bad tag in a
+nested struct or array reports where it was found, covered by a test. Existing
+readback tests pass, and `just sweep readback` passes on a Vulkan device.
