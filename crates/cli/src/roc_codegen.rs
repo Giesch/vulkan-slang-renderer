@@ -555,6 +555,7 @@ fn import_path(from_path: &Path, to_path: &Path) -> Result<String, Unrepresentab
     Ok(parts.join("/"))
 }
 
+/// A map of normalized, lowercased names to their original source-code names
 #[derive(Default)]
 struct Names(BTreeMap<String, String>);
 
