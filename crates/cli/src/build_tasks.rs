@@ -12,7 +12,7 @@ use mltrs_slang_reflection::{
     prepare_reflected_compute_shader_with_optimization, prepare_reflected_shader_with_optimization,
 };
 
-use crate::error::{PathIoError, ShaderReflectionFailed};
+use crate::error::{IoResultExt, PathIoError, ShaderReflectionFailed};
 use crate::util::relative_path;
 pub use mltrs_slang_reflection::OptimizationLevel;
 
@@ -152,7 +152,7 @@ const COMPUTE_SHADER_FILE_SUFFIX: &str = ".compute.slang";
 /// source tree so a snapshot diff always means a real change.
 fn collect_slang_file_names(dir: &Path, suffix: &str) -> Result<Vec<String>, PathIoError> {
     let mut file_names: Vec<String> = std::fs::read_dir(dir)
-        .map_err(PathIoError::at("read shader source directory", dir))?
+        .at_path("read shader source directory", dir)?
         .filter_map(|entry_res| entry_res.ok())
         .map(|dir_entry| dir_entry.path())
         .filter_map(|path| {
@@ -256,22 +256,16 @@ pub fn write_precompiled_shaders(config: Config) -> eros::Result<(), WriteShader
     let compiled_dir = &config.compiled_shaders_dir;
     if compiled_dir.exists() {
         std::fs::remove_dir_all(compiled_dir)
-            .map_err(PathIoError::at(
-                "clear compiled shader directory",
-                compiled_dir,
-            ))
+            .at_path("clear compiled shader directory", compiled_dir)
             .union()?;
     }
     std::fs::create_dir_all(compiled_dir)
-        .map_err(PathIoError::at(
-            "create compiled shader directory",
-            compiled_dir,
-        ))
+        .at_path("create compiled shader directory", compiled_dir)
         .union()?;
     for (file_name, bytes) in compiled_files {
         let path = compiled_dir.join(file_name);
         std::fs::write(&path, bytes)
-            .map_err(PathIoError::at("write compiled shader file", &path))
+            .at_path("write compiled shader file", &path)
             .union()?;
     }
 
@@ -385,10 +379,7 @@ pub fn write_precompiled_shaders(config: Config) -> eros::Result<(), WriteShader
             .join(relative_path(["generated", "shader_atlas"]));
         if shader_atlas_dir.exists() {
             std::fs::remove_dir_all(&shader_atlas_dir)
-                .map_err(PathIoError::at(
-                    "clear generated Rust directory",
-                    &shader_atlas_dir,
-                ))
+                .at_path("clear generated Rust directory", &shader_atlas_dir)
                 .union()?;
         }
 
@@ -1772,10 +1763,9 @@ fn write_generated_file(config: &Config, source_file: &GeneratedFile) -> Result<
     let absolute_path = config.rust_source_dir.join(&source_file.relative_path);
 
     let parent = absolute_path.parent().unwrap();
-    std::fs::create_dir_all(parent)
-        .map_err(PathIoError::at("create generated Rust directory", parent))?;
+    std::fs::create_dir_all(parent).at_path("create generated Rust directory", parent)?;
     std::fs::write(&absolute_path, &source_file.content)
-        .map_err(PathIoError::at("write generated Rust file", &absolute_path))?;
+        .at_path("write generated Rust file", &absolute_path)?;
 
     Ok(())
 }
@@ -1953,10 +1943,9 @@ fn reflect_slang_module_types(
     let mut modules: Vec<(String, String)> = Vec::new();
     let mut subdirs = Vec::new();
 
-    let read_source_dir = PathIoError::at("read shader source directory", shaders_source_dir);
     let entries = std::fs::read_dir(shaders_source_dir)
         .and_then(Iterator::collect::<std::io::Result<Vec<_>>>)
-        .map_err(read_source_dir)
+        .at_path("read shader source directory", shaders_source_dir)
         .union()?;
     for entry in entries {
         let path = entry.path();
@@ -1986,10 +1975,7 @@ fn reflect_slang_module_types(
         let subdir_path = shaders_source_dir.join(subdir);
         let entries = std::fs::read_dir(&subdir_path)
             .and_then(Iterator::collect::<std::io::Result<Vec<_>>>)
-            .map_err(PathIoError::at(
-                "read shader module directory",
-                &subdir_path,
-            ))
+            .at_path("read shader module directory", &subdir_path)
             .union()?;
         for entry in entries {
             let path = entry.path();

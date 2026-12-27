@@ -28,6 +28,18 @@ impl PathIoError {
     }
 }
 
+/// Attaches the operation and path to a failed `io::Result`:
+/// `fs::read(path).at_path("read", path)`.
+pub(crate) trait IoResultExt<T> {
+    fn at_path(self, operation: &'static str, path: &Path) -> Result<T, PathIoError>;
+}
+
+impl<T> IoResultExt<T> for io::Result<T> {
+    fn at_path(self, operation: &'static str, path: &Path) -> Result<T, PathIoError> {
+        self.map_err(PathIoError::at(operation, path))
+    }
+}
+
 /// Compiling or reflecting `shader` with slang failed.
 ///
 /// Both code generators classify every slang-reflection failure (the
@@ -71,5 +83,31 @@ impl fmt::Display for ShaderReflectionFailed {
 impl std::error::Error for ShaderReflectionFailed {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         Some(self.source.as_ref())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::error::Error;
+
+    use super::*;
+
+    #[test]
+    fn at_path_keeps_the_operation_path_and_io_source() {
+        let path = Path::new("shaders/source");
+        let result: io::Result<()> = Err(io::Error::from_raw_os_error(2));
+
+        let error = result
+            .at_path("read shader source directory", path)
+            .unwrap_err();
+
+        assert_eq!(error.operation, "read shader source directory");
+        assert_eq!(error.path, path);
+        assert_eq!(
+            error.to_string(),
+            "read shader source directory shaders/source"
+        );
+        let source = error.source().unwrap().downcast_ref::<io::Error>().unwrap();
+        assert_eq!(source.raw_os_error(), Some(2));
     }
 }

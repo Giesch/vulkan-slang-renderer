@@ -19,7 +19,7 @@ use mltrs_slang_reflection::{
     prepare_reflected_compute_shader_with_optimization, prepare_reflected_shader_with_optimization,
 };
 
-use crate::error::{PathIoError, ShaderReflectionFailed};
+use crate::error::{IoResultExt, PathIoError, ShaderReflectionFailed};
 
 /// The configured source and output directories cannot be used together.
 #[derive(Debug, thiserror::Error)]
@@ -284,7 +284,7 @@ pub fn write_precompiled_roc_shaders(config: RocConfig) -> eros::Result<(), Writ
     let mut inputs = Vec::new();
     let entries = fs::read_dir(&source)
         .and_then(Iterator::collect::<std::io::Result<Vec<_>>>)
-        .map_err(PathIoError::at("read shader source", &source))
+        .at_path("read shader source", &source)
         .union()?;
     for entry in entries {
         let Ok(name) = entry.file_name().into_string() else {
@@ -466,12 +466,12 @@ fn canonical_roc_indentation(text: &str) -> String {
 
 fn publish(dir: &Path, files: BTreeMap<String, Vec<u8>>) -> Result<(), PathIoError> {
     if dir.exists() {
-        fs::remove_dir_all(dir).map_err(PathIoError::at("clear managed output", dir))?;
+        fs::remove_dir_all(dir).at_path("clear managed output", dir)?;
     }
-    fs::create_dir_all(dir).map_err(PathIoError::at("create managed output", dir))?;
+    fs::create_dir_all(dir).at_path("create managed output", dir)?;
     for (name, bytes) in files {
         let path = dir.join(name);
-        fs::write(&path, bytes).map_err(PathIoError::at("write managed output", &path))?;
+        fs::write(&path, bytes).at_path("write managed output", &path)?;
     }
 
     Ok(())
@@ -488,7 +488,7 @@ fn normalize(path: &Path) -> Result<PathBuf, PathIoError> {
         path.to_path_buf()
     } else {
         std::env::current_dir()
-            .map_err(PathIoError::at("resolve the working directory for", path))?
+            .at_path("resolve the working directory for", path)?
             .join(path)
     };
     let mut result = PathBuf::new();
@@ -502,10 +502,7 @@ fn normalize(path: &Path) -> Result<PathBuf, PathIoError> {
             Component::Normal(part) => {
                 result.push(part);
                 match fs::symlink_metadata(&result) {
-                    Ok(_) => {
-                        result = fs::canonicalize(&result)
-                            .map_err(PathIoError::at("resolve", &result))?
-                    }
+                    Ok(_) => result = fs::canonicalize(&result).at_path("resolve", &result)?,
                     Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
                     Err(error) => {
                         return Err(PathIoError::at("inspect", &result)(error));
