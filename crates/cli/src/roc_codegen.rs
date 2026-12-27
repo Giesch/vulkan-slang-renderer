@@ -126,7 +126,10 @@ pub enum UnsupportedLogicalType {
     },
 }
 
-/// Failures lowering reflection JSON to Roc values.
+/// Errors when lowering reflection JSON to Roc values.
+///
+/// `TryFromIntError` means a `usize` reflection value does not fit in the Roc
+/// `U64` it lowers to.
 pub type LowerErrors = (
     InvalidRocIdentifier,
     IncompatibleStructTypes,
@@ -141,33 +144,15 @@ pub type LogicalErrors = (
     UnsupportedLogicalType,
 );
 
-/// A Roc-specific naming, typing or lowering failure: one variant per kind.
-///
-/// [`write_precompiled_roc_shaders`] classifies [`LowerErrors`] and
-/// [`LogicalErrors`] into this, along with its own name and import-path checks.
-/// Each variant's message is the wrapped error's.
-#[derive(Debug, thiserror::Error)]
-pub enum RocCodegenError {
-    #[error(transparent)]
-    InvalidIdentifier(#[from] InvalidRocIdentifier),
-    #[error(transparent)]
-    NameCollision(#[from] NameCollision),
-    #[error(transparent)]
-    IncompatibleStructTypes(#[from] IncompatibleStructTypes),
-    #[error(transparent)]
-    LogicalTypeCollision(#[from] LogicalTypeCollision),
-    #[error(transparent)]
-    UnsupportedLogicalType(#[from] UnsupportedLogicalType),
-    #[error(transparent)]
-    UnrepresentableImportPath(#[from] UnrepresentableImportPath),
-    /// a `usize` reflection value does not fit the Roc `U64` it lowers to
-    #[error(transparent)]
-    IntConversion(#[from] TryFromIntError),
-}
-
-/// Every [`RocCodegenError`] payload type, which
-/// [`RocCodegenError::classify`] checks in this order.
-type RocCodegenMembers = (
+/// Errors from [`write_precompiled_roc_shaders`]: shader compilation and
+/// reflection ([`ShaderReflectionFailed`], wrapping the slang-reflection
+/// error), filesystem access, project layout, and Roc-specific checks
+/// (including every member of [`LowerErrors`] and [`LogicalErrors`]).
+pub type WriteRocShadersErrors = (
+    ShaderReflectionFailed,
+    PathIoError,
+    InvalidProjectLayout,
+    NonUtf8Path,
     InvalidRocIdentifier,
     NameCollision,
     IncompatibleStructTypes,
@@ -175,56 +160,6 @@ type RocCodegenMembers = (
     UnsupportedLogicalType,
     UnrepresentableImportPath,
     TryFromIntError,
-);
-
-// Compile-time check that [`RocCodegenError::classify`] covers the inner sets:
-// adding a member to `LowerErrors` or `LogicalErrors` without a variant (and a
-// `RocCodegenMembers` entry) fails to widen here instead of reaching the
-// `unreachable!` at runtime.
-const _: () = {
-    #[allow(dead_code)]
-    fn inner_sets_are_classified(
-        lower: eros::ErrorUnion<LowerErrors>,
-        logical: eros::ErrorUnion<LogicalErrors>,
-    ) -> [eros::ErrorUnion<RocCodegenMembers>; 2] {
-        [lower.widen(), logical.widen()]
-    }
-};
-
-impl RocCodegenError {
-    /// The `classify` callback for a set whose members are all in
-    /// [`RocCodegenMembers`], such as [`LowerErrors`] and [`LogicalErrors`].
-    fn classify(inner: eros::InnerError) -> Self {
-        macro_rules! classify_as {
-            ($inner:ident: $($variant:ident($ty:ty)),* $(,)?) => {
-                $(let $inner = match $inner.downcast::<$ty>() {
-                    Ok(error) => return Self::$variant(error),
-                    Err(other) => other,
-                };)*
-            };
-        }
-        classify_as!(inner:
-            InvalidIdentifier(InvalidRocIdentifier),
-            NameCollision(NameCollision),
-            IncompatibleStructTypes(IncompatibleStructTypes),
-            LogicalTypeCollision(LogicalTypeCollision),
-            UnsupportedLogicalType(UnsupportedLogicalType),
-            UnrepresentableImportPath(UnrepresentableImportPath),
-            IntConversion(TryFromIntError),
-        );
-        unreachable!("not a Roc codegen error: {}", inner.as_error())
-    }
-}
-
-/// Failures of [`write_precompiled_roc_shaders`]: compiling and reflecting a
-/// shader ([`ShaderReflectionFailed`], which wraps the slang-reflection error),
-/// filesystem access, the project layout, and Roc code generation.
-pub type WriteRocShadersErrors = (
-    ShaderReflectionFailed,
-    PathIoError,
-    InvalidProjectLayout,
-    NonUtf8Path,
-    RocCodegenError,
 );
 
 #[derive(Debug, Clone)]
@@ -306,10 +241,7 @@ pub fn write_precompiled_roc_shaders(config: RocConfig) -> eros::Result<(), Writ
 
     let mut modules = Names::default();
     for name in ["ShaderAtlas", "ShaderTypes", "ShaderReflection"] {
-        modules
-            .insert(name, name)
-            .map_err(RocCodegenError::from)
-            .union()?;
+        modules.insert(name, name).union()?;
     }
 
     let mut logical = Logical::default();
@@ -320,7 +252,6 @@ pub fn write_precompiled_roc_shaders(config: RocConfig) -> eros::Result<(), Writ
     let mut atlas_names = Names::default();
     atlas_names
         .insert("shader_names", "atlas support value")
-        .map_err(RocCodegenError::from)
         .union()?;
 
     for input in inputs {
@@ -332,20 +263,10 @@ pub fn write_precompiled_roc_shaders(config: RocConfig) -> eros::Result<(), Writ
             ".shader.slang"
         };
         let stem = input.strip_suffix(suffix).expect("discovered suffix");
-        let module = identifier(stem, true)
-            .map_err(RocCodegenError::from)
-            .union()?;
-        modules
-            .insert(&module, &input)
-            .map_err(RocCodegenError::from)
-            .union()?;
-        let value = identifier(stem, false)
-            .map_err(RocCodegenError::from)
-            .union()?;
-        atlas_names
-            .insert(&value, &input)
-            .map_err(RocCodegenError::from)
-            .union()?;
+        let module = identifier(stem, true).union()?;
+        modules.insert(&module, &input).union()?;
+        let value = identifier(stem, false).union()?;
+        atlas_names.insert(&value, &input).union()?;
         let mut types = StructTypes::default();
         let mut stages = Vec::new();
         let (reflection_kind, reflection) = if compute {
@@ -358,7 +279,7 @@ pub fn write_precompiled_roc_shaders(config: RocConfig) -> eros::Result<(), Writ
             logical
                 .compute(&shader.reflection_json)
                 .with_context(|| format!("Derive logical Roc types for {input}"))
-                .classify(RocCodegenError::classify)?;
+                .widen()?;
             stages.push((
                 "compute",
                 shader.compute_shader.shader_bytecode.to_vec(),
@@ -370,7 +291,7 @@ pub fn write_precompiled_roc_shaders(config: RocConfig) -> eros::Result<(), Writ
                     .reflection_json
                     .lower(&mut types)
                     .with_context(|| format!("Lower reflection of {input} to Roc"))
-                    .classify(RocCodegenError::classify)?
+                    .widen()?
                     .render(),
             )
         } else {
@@ -380,7 +301,7 @@ pub fn write_precompiled_roc_shaders(config: RocConfig) -> eros::Result<(), Writ
             logical
                 .graphics(&shader.reflection_json)
                 .with_context(|| format!("Derive logical Roc types for {input}"))
-                .classify(RocCodegenError::classify)?;
+                .widen()?;
             stages.push((
                 "vertex",
                 shader.vertex_shader.shader_bytecode.to_vec(),
@@ -397,7 +318,7 @@ pub fn write_precompiled_roc_shaders(config: RocConfig) -> eros::Result<(), Writ
                     .reflection_json
                     .lower(&mut types)
                     .with_context(|| format!("Lower reflection of {input} to Roc"))
-                    .classify(RocCodegenError::classify)?
+                    .widen()?
                     .render(),
             )
         };
@@ -409,14 +330,9 @@ pub fn write_precompiled_roc_shaders(config: RocConfig) -> eros::Result<(), Writ
                 .keys()
                 .any(|existing: &String| existing.eq_ignore_ascii_case(&filename))
             {
-                return Err(RocCodegenError::from(NameCollision::SpirvFilename {
-                    filename,
-                }))
-                .union();
+                return Err(NameCollision::SpirvFilename { filename }).union();
             }
-            let path = import_path(&roc, &compiled.join(&filename))
-                .map_err(RocCodegenError::from)
-                .union()?;
+            let path = import_path(&roc, &compiled.join(&filename)).union()?;
             stage_imports.push(StageImport { stage, path });
             stage_names.push(stage);
             binaries.insert(filename, bytes);
@@ -1724,28 +1640,22 @@ mod tests {
                 assert!(source.is::<mltrs_slang_reflection::SlangError>());
                 continue;
             }
-            let Ok(roc_error) = error.narrow::<RocCodegenError, _>() else {
-                panic!("{case} must classify as RocCodegenError: {debug}");
+            let has_expected_type = match case {
+                "keyword" => matches!(
+                    error.narrow::<InvalidRocIdentifier, _>(),
+                    Ok(InvalidRocIdentifier::Reserved { original }) if original == "package"
+                ),
+                "mapping" => matches!(
+                    error.narrow::<LogicalTypeCollision, _>(),
+                    Ok(LogicalTypeCollision::Incompatible { .. })
+                ),
+                "import_path" => matches!(
+                    error.narrow::<UnrepresentableImportPath, _>(),
+                    Ok(UnrepresentableImportPath::ForbiddenCharacter { .. })
+                ),
+                _ => unreachable!(),
             };
-            match (case, &roc_error) {
-                (
-                    "keyword",
-                    RocCodegenError::InvalidIdentifier(InvalidRocIdentifier::Reserved { original }),
-                ) if original == "package" => {}
-                (
-                    "mapping",
-                    RocCodegenError::LogicalTypeCollision(LogicalTypeCollision::Incompatible {
-                        ..
-                    }),
-                ) => {}
-                (
-                    "import_path",
-                    RocCodegenError::UnrepresentableImportPath(
-                        UnrepresentableImportPath::ForbiddenCharacter { .. },
-                    ),
-                ) => {}
-                _ => panic!("{case}: unexpected {roc_error:?}"),
-            }
+            assert!(has_expected_type, "{case}: unexpected {debug}");
         }
     }
 
