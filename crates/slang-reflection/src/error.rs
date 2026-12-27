@@ -73,11 +73,25 @@ impl SlangError {
 /// Converts a `shader_slang` result into one carrying [`SlangError`].
 pub(crate) trait SlangResultExt<T> {
     fn slang(self, operation: SlangOperation) -> Result<T, SlangError>;
+
+    /// [`Self::slang`] for [`SlangOperation::LoadModule`], copying
+    /// `module_name` only on failure.
+    fn slang_load(self, module_name: &str) -> Result<T, SlangError>;
 }
 
 impl<T> SlangResultExt<T> for slang::Result<T> {
     fn slang(self, operation: SlangOperation) -> Result<T, SlangError> {
         self.map_err(|error| SlangError::new(operation, error))
+    }
+
+    fn slang_load(self, module_name: &str) -> Result<T, SlangError> {
+        self.map_err(|error| {
+            let operation = SlangOperation::LoadModule {
+                module_name: module_name.to_string(),
+            };
+
+            SlangError::new(operation, error)
+        })
     }
 }
 

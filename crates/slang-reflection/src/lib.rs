@@ -87,11 +87,10 @@ enum MatrixLayout {
 /// `shaderStorageImageArrayNonUniformIndexing` device features.
 fn load_bindless_options_module(session: &slang::Session) -> Result<slang::Module, SlangError> {
     let slang_src = include_str!("bindless_options.slang");
+
     session
         .load_module_from_source_string("bindless_options", "bindless_options.slang", slang_src)
-        .slang(SlangOperation::LoadModule {
-            module_name: "bindless_options".to_string(),
-        })
+        .slang_load("bindless_options")
 }
 
 fn load_cpu_constants_module(session: &slang::Session) -> Result<slang::Module, SlangError> {
@@ -109,9 +108,7 @@ fn load_cpu_constants_module(session: &slang::Session) -> Result<slang::Module, 
 
     session
         .load_module_from_source_string("cpu_constants", "cpu_constants.slang", &slang_src)
-        .slang(SlangOperation::LoadModule {
-            module_name: "cpu_constants".to_string(),
-        })
+        .slang_load("cpu_constants")
 }
 
 pub struct ReflectedShader {
@@ -172,9 +169,7 @@ pub fn prepare_reflected_shader_with_optimization(
 
     let shader_module = session
         .load_module(source_file_name)
-        .slang(SlangOperation::LoadModule {
-            module_name: source_file_name.to_string(),
-        })
+        .slang_load(source_file_name)
         .union()?;
     let cpu_constants_module = load_cpu_constants_module(&session).union()?;
     let bindless_options_module = load_bindless_options_module(&session).union()?;
@@ -292,9 +287,7 @@ pub fn prepare_reflected_compute_shader_with_optimization(
 
     let shader_module = session
         .load_module(source_file_name)
-        .slang(SlangOperation::LoadModule {
-            module_name: source_file_name.to_string(),
-        })
+        .slang_load(source_file_name)
         .union()?;
     let cpu_constants_module = load_cpu_constants_module(&session).union()?;
     let bindless_options_module = load_bindless_options_module(&session).union()?;
@@ -396,9 +389,7 @@ pub fn reflect_shared_module_types(
     for &(load_name, rust_module_name) in modules {
         let module = session
             .load_module(load_name)
-            .slang(SlangOperation::LoadModule {
-                module_name: load_name.to_string(),
-            })
+            .slang_load(load_name)
             .union()?;
         let module_decl = module.module_reflection();
 
@@ -775,5 +766,32 @@ mod error_tests {
             }
         );
         assert!(!error.diagnostics.is_empty());
+    }
+
+    /// `slang_load` keeps the module name and slang's compiler diagnostics when
+    /// compilation fails.
+    #[test]
+    fn slang_load_keeps_the_module_name_and_source_diagnostics() {
+        let global_session = slang::GlobalSession::new().unwrap();
+        let session = global_session
+            .create_session(&slang::SessionDesc::default())
+            .unwrap();
+
+        let slang_src = "static const int broken = undeclared_name;";
+        let Err(error) = session
+            .load_module_from_source_string("broken_module", "broken_file.slang", slang_src)
+            .slang_load("broken_module")
+        else {
+            panic!("a module using an undeclared name must fail to load");
+        };
+
+        assert_eq!(
+            error.operation,
+            SlangOperation::LoadModule {
+                module_name: "broken_module".to_string()
+            }
+        );
+        assert!(error.diagnostics.contains("broken_file.slang"), "{error}");
+        assert!(error.diagnostics.contains("undeclared_name"), "{error}");
     }
 }
