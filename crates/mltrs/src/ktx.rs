@@ -218,30 +218,40 @@ pub fn load_ktx2(file_path: &Path) -> eros::Result<KtxTexture, Ktx2Errors> {
         eros::bail!(Ktx2NeedsTranscoding { path: path() });
     };
 
-    let unsupported_shape = if header.pixel_height == 0 || header.pixel_depth != 0 {
-        Some(Ktx2Shape::Not2d {
-            pixel_height: header.pixel_height,
-            pixel_depth: header.pixel_depth,
-        })
-    } else if header.layer_count != 0 {
-        Some(Ktx2Shape::Array {
-            layer_count: header.layer_count,
-        })
-    } else if header.face_count != 1 {
-        Some(Ktx2Shape::Cubemap {
-            face_count: header.face_count,
-        })
-    } else if header.level_count == 0 {
-        // 0 legally means 'generate the mip chain at runtime', which the
-        // renderer never does — every level it uploads has to be in the file
-        Some(Ktx2Shape::NoPrebakedMips)
-    } else {
-        None
-    };
-    if let Some(shape) = unsupported_shape {
+    if header.pixel_height == 0 || header.pixel_depth != 0 {
         eros::bail!(UnsupportedKtx2Shape {
             path: path(),
-            shape,
+            shape: Ktx2Shape::Not2d {
+                pixel_height: header.pixel_height,
+                pixel_depth: header.pixel_depth,
+            },
+        });
+    }
+
+    if header.layer_count != 0 {
+        eros::bail!(UnsupportedKtx2Shape {
+            path: path(),
+            shape: Ktx2Shape::Array {
+                layer_count: header.layer_count,
+            },
+        });
+    }
+
+    if header.face_count != 1 {
+        eros::bail!(UnsupportedKtx2Shape {
+            path: path(),
+            shape: Ktx2Shape::Cubemap {
+                face_count: header.face_count,
+            },
+        });
+    }
+
+    if header.level_count == 0 {
+        // 0 legally means 'generate the mip chain at runtime', which the
+        // renderer never does — every level it uploads has to be in the file
+        eros::bail!(UnsupportedKtx2Shape {
+            path: path(),
+            shape: Ktx2Shape::NoPrebakedMips,
         });
     }
 
