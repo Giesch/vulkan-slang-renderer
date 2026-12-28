@@ -267,7 +267,7 @@ pub fn write_precompiled_roc_shaders(config: RocConfig) -> eros::Result<(), Writ
         atlas_names.insert(&value, &input).union()?;
         let mut types = StructTypes::default();
         let mut stages = Vec::new();
-        let (reflection_kind, reflection) = if compute {
+        let reflection = if compute {
             let shader = prepare_reflected_compute_shader_with_optimization(
                 &input,
                 search,
@@ -283,15 +283,9 @@ pub fn write_precompiled_roc_shaders(config: RocConfig) -> eros::Result<(), Writ
                 shader.compute_shader.shader_bytecode.to_vec(),
                 "comp",
             ));
-            (
-                "ComputeReflection",
-                shader
-                    .reflection_json
-                    .lower(&mut types)
-                    .with_context(|| format!("Lower reflection of {input} to Roc"))
-                    .widen()?
-                    .render(),
-            )
+            LoweredReflection::new(&shader.reflection_json, &mut types)
+                .with_context(|| format!("Lower reflection of {input} to Roc"))
+                .widen()?
         } else {
             let shader =
                 prepare_reflected_shader_with_optimization(&input, search, config.optimization)
@@ -310,15 +304,9 @@ pub fn write_precompiled_roc_shaders(config: RocConfig) -> eros::Result<(), Writ
                 shader.fragment_shader.shader_bytecode.to_vec(),
                 "frag",
             ));
-            (
-                "GraphicsReflection",
-                shader
-                    .reflection_json
-                    .lower(&mut types)
-                    .with_context(|| format!("Lower reflection of {input} to Roc"))
-                    .widen()?
-                    .render(),
-            )
+            LoweredReflection::new(&shader.reflection_json, &mut types)
+                .with_context(|| format!("Lower reflection of {input} to Roc"))
+                .widen()?
         };
         let mut stage_imports = Vec::new();
         let mut stage_names = Vec::new();
@@ -339,8 +327,7 @@ pub fn write_precompiled_roc_shaders(config: RocConfig) -> eros::Result<(), Writ
             module: module.clone(),
             stage_imports,
             struct_types: types.definitions(),
-            reflection_kind,
-            reflection: continued(&reflection, 1),
+            reflection,
             stages: stage_names,
         };
         roc_files.insert(
@@ -768,14 +755,46 @@ struct StageImport {
     path: String,
 }
 
+/// A reflection value emitted as a generated module's `reflection`.
+trait RocReflection: Lower {
+    /// The value's type in the platform's `ShaderReflection` module.
+    const ROC_TYPE: &'static str;
+}
+
+impl RocReflection for ReflectionJson {
+    const ROC_TYPE: &'static str = "GraphicsReflection";
+}
+
+impl RocReflection for ComputeReflectionJson {
+    const ROC_TYPE: &'static str = "ComputeReflection";
+}
+
+struct LoweredReflection {
+    roc_type: &'static str,
+    value: String,
+}
+
+impl LoweredReflection {
+    fn new<R: RocReflection>(
+        reflection: &R,
+        types: &mut StructTypes,
+    ) -> eros::Result<Self, LowerErrors> {
+        let value = reflection.lower(types)?.render();
+
+        Ok(Self {
+            roc_type: R::ROC_TYPE,
+            value: continued(&value, 1),
+        })
+    }
+}
+
 #[derive(Template)]
 #[template(path = "shader_module.roc.askama", escape = "none")]
 struct ShaderModule {
     module: String,
     stage_imports: Vec<StageImport>,
     struct_types: Vec<StructTypeDef>,
-    reflection_kind: &'static str,
-    reflection: String,
+    reflection: LoweredReflection,
     stages: Vec<&'static str>,
 }
 
@@ -1773,16 +1792,15 @@ mod tests {
         value.lower(&mut StructTypes::default()).unwrap().render()
     }
 
-    fn synthetic_module(module: &str, kind: &'static str, value: &impl Lower) -> String {
+    fn synthetic_module(module: &str, value: &impl RocReflection) -> String {
         let mut types = StructTypes::default();
-        let reflection = value.lower(&mut types).unwrap().render();
+        let reflection = LoweredReflection::new(value, &mut types).unwrap();
 
         ShaderModule {
             module: module.into(),
             stage_imports: vec![],
             struct_types: types.definitions(),
-            reflection_kind: kind,
-            reflection: continued(&reflection, 1),
+            reflection,
             stages: vec![],
         }
         .render()
@@ -2130,15 +2148,11 @@ mod tests {
         let (graphics, compute) = all_variant_reflections();
         insta::assert_snapshot!(
             "roc_reflection_all_variants_graphics",
-            synthetic_module(
-                "GeneratedSyntheticGraphics",
-                "GraphicsReflection",
-                &graphics
-            )
+            synthetic_module("GeneratedSyntheticGraphics", &graphics)
         );
         insta::assert_snapshot!(
             "roc_reflection_all_variants_compute",
-            synthetic_module("GeneratedSyntheticCompute", "ComputeReflection", &compute)
+            synthetic_module("GeneratedSyntheticCompute", &compute)
         );
     }
 
@@ -2153,20 +2167,12 @@ mod tests {
         fs::create_dir_all(&generated).unwrap();
         fs::write(
             generated.join("GeneratedSyntheticGraphics.roc"),
-            canonical_roc_indentation(&synthetic_module(
-                "GeneratedSyntheticGraphics",
-                "GraphicsReflection",
-                &graphics,
-            )),
+            canonical_roc_indentation(&synthetic_module("GeneratedSyntheticGraphics", &graphics)),
         )
         .unwrap();
         fs::write(
             generated.join("GeneratedSyntheticCompute.roc"),
-            canonical_roc_indentation(&synthetic_module(
-                "GeneratedSyntheticCompute",
-                "ComputeReflection",
-                &compute,
-            )),
+            canonical_roc_indentation(&synthetic_module("GeneratedSyntheticCompute", &compute)),
         )
         .unwrap();
         fs::write(
