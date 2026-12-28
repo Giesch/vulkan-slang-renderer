@@ -1,5 +1,7 @@
 //! Narrow backend contracts used by graph planning.
 
+use crate::error::GraphFrameErrors;
+
 /// Logical storage image format.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GraphFormat {
@@ -22,7 +24,9 @@ pub trait PreparationBackend: BackendTypes {
     /// [`PrepareErrors`](crate::error::PrepareErrors). A backend that only has
     /// an opaque failure can use [`eros::ErrorUnionAdapter`] (an adapted `AnyError` union).
     type PrepareError: eros::SendSyncError;
+
     fn max_image_dimension_2d(&self) -> u32;
+
     fn prepare_image(
         &mut self,
         width: u32,
@@ -82,16 +86,18 @@ pub trait FrameLookup: BindingLookup {
 /// capacity, mapping, and upload access metadata. Safe public slot constructors
 /// do not prove those properties.
 ///
-/// The graph's own execution errors never pass through the backend: they are
-/// separate members of [`ExecuteErrors`](crate::error::ExecuteErrors).
+/// The graph's own per-frame errors never reach `submit`: `execute` converts
+/// them straight into [`Self::Error`].
 pub trait FrameBackend: Sized {
     type Backend: BackendTypes;
-    /// The backend's own wait/validation/submission/presentation failure,
-    /// which the graph cannot name. It becomes the last member of
-    /// [`ExecuteErrors`](crate::error::ExecuteErrors). A backend that only has
-    /// an opaque failure can use [`eros::ErrorUnionAdapter`] (an adapted `AnyError` union).
-    type Error: eros::SendSyncError;
+    /// Error returned by
+    /// [`PreparedRenderGraph::execute`](crate::PreparedRenderGraph::execute):
+    /// backend wait/validation/submission/presentation failures (as is) and the
+    /// graph's per-frame errors (converted via `From`).
+    type Error: eros::SendSyncError + From<eros::ErrorUnion<GraphFrameErrors>>;
+
     fn lookup(&self) -> &dyn FrameLookup;
+
     fn submit(
         self,
         batch: crate::commands::CommandBatch,

@@ -30,11 +30,6 @@ pub trait Game {
 
     fn update(&mut self) {}
 
-    /// Draw one frame. A graph draw is `self.graph.execute(renderer, &params)?;
-    /// Ok(())`: `?` converts the graph's errors into [`DrawError`] (its own
-    /// per-frame errors land in [`DrawError::Graph`]). The direct-draw methods
-    /// (`renderer.submit_draws(..)`, `draw_indexed(..)`, …) already return
-    /// `Result<(), DrawError>` and can be the tail expression.
     fn draw(&mut self, renderer: FrameRenderer) -> Result<(), DrawError>;
 
     fn window_title() -> &'static str {

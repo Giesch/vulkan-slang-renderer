@@ -138,7 +138,6 @@ impl Game for SerenityCRT {
                 curvature: self.edit_state.curvature.value,
                 flicker_strength: self.edit_state.flicker_strength.value,
             },
-        )?;
-        Ok(())
+        )
     }
 }

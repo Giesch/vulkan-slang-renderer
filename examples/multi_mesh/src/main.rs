@@ -438,8 +438,8 @@ impl Game for MultiMesh {
         let aspect_ratio = renderer.aspect_ratio();
 
         let frame = frame_inputs(&self.specs, elapsed, aspect_ratio);
-        self.graph.execute(renderer, &frame)?;
-        Ok(())
+
+        self.graph.execute(renderer, &frame)
     }
 }
 

@@ -878,8 +878,7 @@ impl Game for Watercolor {
                     pigment11: Pigment::InterferenceLilac.km(),
                 },
             ),
-        )?;
-        Ok(())
+        )
     }
 }
 

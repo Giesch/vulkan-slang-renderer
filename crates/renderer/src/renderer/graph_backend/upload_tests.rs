@@ -97,10 +97,7 @@ fn storage_case(target: Option<UploadTarget>, succeeds: bool) {
     )
     .unwrap();
     let mut graph = graph.prepare(&mut backend).unwrap();
-    // the conversion `Game::draw` uses: `graph.execute(..)?` into `DrawError`
-    let result = graph
-        .execute(Frame(&backend), &(vec![1], vec![2, 3]))
-        .map_err(crate::renderer::DrawError::from);
+    let result = graph.execute(Frame(&backend), &(vec![1], vec![2, 3]));
     assert_eq!(result.is_ok(), succeeds);
     if let Err(error) = &result {
         assert!(
@@ -120,6 +117,45 @@ fn storage_case(target: Option<UploadTarget>, succeeds: bool) {
         );
     }
 }
+
+#[test]
+fn execute_returns_graph_errors_typed_and_backend_errors_unchanged() {
+    use crate::renderer::DrawError;
+    use mltrs_render_graph::error::UploadExceedsCapacity;
+
+    let mut backend = Backend {
+        targets: vec![None],
+        events: RefCell::new(vec![]),
+    };
+    let mut graph = RenderGraph::new(
+        ResourcePlanner::new(),
+        upload(CpuUpdatedSlot::<u32>::from_backend(0, 1)),
+    )
+    .unwrap()
+    .prepare(&mut backend)
+    .unwrap();
+
+    let error = graph.execute(Frame(&backend), &vec![1, 2]).unwrap_err();
+    let DrawError::Graph(adapter) = error else {
+        panic!("expected DrawError::Graph, got {error:#?}");
+    };
+    assert_eq!(
+        adapter.as_ref().downcast_inner_ref(),
+        Some(&UploadExceedsCapacity {
+            buffer: 0,
+            len: 2,
+            capacity: 1,
+        })
+    );
+
+    let error = graph.execute(Frame(&backend), &vec![1]).unwrap_err();
+    let DrawError::Upload(rejected) = error else {
+        panic!("expected DrawError::Upload, got {error:#?}");
+    };
+    assert_eq!(rejected, UploadRejected::NotLive { index: 0 });
+    assert!(backend.events.borrow().is_empty(), "nothing submitted");
+}
+
 #[test]
 fn forged_storage_capacity_rejected_before_any_write() {
     let mut bytes = [0xa5; 8];

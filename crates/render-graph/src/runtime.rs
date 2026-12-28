@@ -59,7 +59,7 @@ use eros::{Context, IntoUnion, ReshapeUnion};
 use crate::backend::{BackendTypes, BindingLookup, FrameBackend, FrameLookup, PreparationBackend};
 use crate::commands::{DrawCallConfig, PendingDrawCommand, PickingDrawConfig, PushConstantBytes};
 use crate::error::{
-    BufferDropped, BufferLivenessErrors, ExecuteErrors, FrameValueCountMismatch,
+    BufferDropped, BufferLivenessErrors, FrameValueCountMismatch, GraphFrameErrors,
     GraphValidationFailed, IndexRangeOutOfBounds, NewErrors, PlanErrors, PrepareErrors,
     TextureExtentsExceedDevice, UniformBufferDropped, UploadExceedsCapacity,
 };
@@ -1812,15 +1812,19 @@ impl<N: GraphNode, B: BackendTypes> PreparedRenderGraph<N, B> {
         Ok(())
     }
 
+    /// Plans and submits one frame. The graph's own errors
+    /// ([`GraphFrameErrors`]) are converted into the backend's error type;
+    /// errors from the backend are returned as is.
     pub fn execute<F: FrameBackend<Backend = B>>(
         &mut self,
         frame: F,
         params: &N::Frame,
-    ) -> eros::Result<(), ExecuteErrors<F::Error>>
+    ) -> Result<(), F::Error>
     where
         N: CompatibleWith<B>,
     {
-        self.validate_buffers(frame.lookup()).widen()?;
+        self.validate_buffers(frame.lookup())
+            .widen::<GraphFrameErrors, _>()?;
         let mut cx = PlanCtx {
             tex: self.tex.clone(),
             phys: &self.phys,
@@ -1830,7 +1834,9 @@ impl<N: GraphNode, B: BackendTypes> PreparedRenderGraph<N, B> {
             staged: StagedWrites::default(),
             picking: None,
         };
-        self.nodes.plan(params, &mut cx).widen()?;
+        self.nodes
+            .plan(params, &mut cx)
+            .widen::<GraphFrameErrors, _>()?;
         let PlanCtx {
             tex,
             dispatches,
@@ -1840,18 +1846,16 @@ impl<N: GraphNode, B: BackendTypes> PreparedRenderGraph<N, B> {
             ..
         } = cx;
 
-        frame
-            .submit(
-                crate::commands::CommandBatch {
-                    dispatches,
-                    draws,
-                    staged,
-                    picking,
-                },
-                // only cycle textures if the frame submission succeeded
-                || self.tex = tex,
-            )
-            .union()
+        frame.submit(
+            crate::commands::CommandBatch {
+                dispatches,
+                draws,
+                staged,
+                picking,
+            },
+            // only cycle textures if the frame submission succeeded
+            || self.tex = tex,
+        )
     }
 }
 

@@ -100,14 +100,14 @@ fn execute(
             velocity: Vec2::ZERO,
         }]
     };
+
     prepared.execute(
         frame,
         &(
             (SimParamsData { delta_time: 0.016 }, points()),
             ((LoopCount(2), TexParamsData { dt: 0.016 }), Some(points())),
         ),
-    )?;
-    Ok(())
+    )
 }
 
 fn main() {}

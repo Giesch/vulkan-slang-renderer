@@ -104,9 +104,7 @@ impl Game for Recipes {
     fn draw(&mut self, renderer: FrameRenderer) -> Result<(), DrawError> {
         let resolution = renderer.render_resolution();
 
-        self.graph.execute(renderer, &frame_inputs(resolution))?;
-
-        Ok(())
+        self.graph.execute(renderer, &frame_inputs(resolution))
     }
 }
 

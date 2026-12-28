@@ -24,6 +24,37 @@ type Events = Rc<RefCell<Vec<String>>>;
 #[error("{0} failed")]
 struct FakeFailure(&'static str);
 
+/// The fake backend's frame error: its own failure or one of the graph's.
+#[derive(Debug, thiserror::Error)]
+enum FakeFrameError {
+    #[error(transparent)]
+    Backend(#[from] FakeFailure),
+    #[error(transparent)]
+    Graph(eros::ErrorUnionAdapter<GraphFrameErrors>),
+}
+
+impl From<eros::ErrorUnion<GraphFrameErrors>> for FakeFrameError {
+    fn from(error: eros::ErrorUnion<GraphFrameErrors>) -> Self {
+        Self::Graph(error.adapter())
+    }
+}
+
+impl FakeFrameError {
+    fn into_graph(self) -> eros::ErrorUnion<GraphFrameErrors> {
+        match self {
+            Self::Graph(error) => error.union(),
+            Self::Backend(error) => panic!("expected a graph error, got {error:?}"),
+        }
+    }
+
+    fn into_backend(self) -> FakeFailure {
+        match self {
+            Self::Backend(error) => error,
+            Self::Graph(error) => panic!("expected a backend error, got {error:?}"),
+        }
+    }
+}
+
 fn fail_if(failed: bool, what: &'static str) -> Result<(), FakeFailure> {
     if failed {
         Err(FakeFailure(what))
@@ -156,7 +187,7 @@ struct Frame<'a>(&'a Fake);
 
 impl FrameBackend for Frame<'_> {
     type Backend = Fake;
-    type Error = FakeFailure;
+    type Error = FakeFrameError;
 
     fn lookup(&self) -> &dyn FrameLookup {
         self.0
@@ -166,7 +197,7 @@ impl FrameBackend for Frame<'_> {
         self,
         batch: crate::commands::CommandBatch,
         on_submitted: impl FnOnce(),
-    ) -> Result<(), FakeFailure> {
+    ) -> Result<(), FakeFrameError> {
         let event = |name: &str| self.0.events.borrow_mut().push(name.to_owned());
         event("wait");
         fail_if(self.0.fail == Some(FailPoint::Wait), "wait")?;
@@ -378,7 +409,10 @@ fn backend_dropped_buffer_rejected() {
     let mut prepared = graph(8).prepare(&mut backend).unwrap();
     backend.live = false;
     backend.events.borrow_mut().clear();
-    let error = prepared.execute(Frame(&backend), &()).unwrap_err();
+    let error = prepared
+        .execute(Frame(&backend), &())
+        .unwrap_err()
+        .into_graph();
     assert!(
         error.is_inner::<crate::error::UniformBufferDropped>(),
         "{error}"
@@ -405,7 +439,10 @@ fn backend_index_range_is_checked_against_the_live_index_count() {
         .prepare(&mut backend)
         .unwrap();
 
-    let error = prepared.execute(Frame(&backend), &9).unwrap_err();
+    let error = prepared
+        .execute(Frame(&backend), &9)
+        .unwrap_err()
+        .into_graph();
     assert_eq!(
         error.downcast_inner_ref::<crate::error::IndexRangeOutOfBounds>(),
         Some(&crate::error::IndexRangeOutOfBounds {
@@ -434,7 +471,10 @@ fn backend_dropped_index_buffer_rejected() {
         .unwrap();
     backend.index_buffers_live = false;
 
-    let error = prepared.execute(Frame(&backend), &9).unwrap_err();
+    let error = prepared
+        .execute(Frame(&backend), &9)
+        .unwrap_err()
+        .into_graph();
     assert_eq!(
         error.downcast_inner_ref::<crate::error::BufferDropped>(),
         Some(&crate::error::BufferDropped {
@@ -457,7 +497,10 @@ fn backend_upload_capacity_rejected() {
     .unwrap()
     .prepare(&mut backend)
     .unwrap();
-    let error = prepared.execute(Frame(&backend), &vec![1, 2]).unwrap_err();
+    let error = prepared
+        .execute(Frame(&backend), &vec![1, 2])
+        .unwrap_err()
+        .into_graph();
     assert!(
         error.is_inner::<crate::error::UploadExceedsCapacity>(),
         "{error}"
@@ -468,7 +511,7 @@ fn backend_upload_capacity_rejected() {
 
 #[test]
 fn backend_cursor_unchanged_on_submission_failure() {
-    for fail in [FailPoint::Wait, FailPoint::Submit] {
+    for (fail, what) in [(FailPoint::Wait, "wait"), (FailPoint::Submit, "submit")] {
         let mut backend = Fake {
             fail: Some(fail),
             ..Default::default()
@@ -476,7 +519,7 @@ fn backend_cursor_unchanged_on_submission_failure() {
         let mut prepared = graph(8).prepare(&mut backend).unwrap();
         let before = prepared.tex[0].cursor;
         let error = prepared.execute(Frame(&backend), &()).unwrap_err();
-        assert!(error.is_inner::<FakeFailure>(), "{error}");
+        assert_eq!(error.into_backend(), FakeFailure(what));
         assert_eq!(prepared.tex[0].cursor, before);
     }
 }
@@ -489,7 +532,8 @@ fn backend_cursor_advances_despite_presentation_failure() {
     };
     let mut prepared = graph(8).prepare(&mut backend).unwrap();
     let before = prepared.tex[0].cursor;
-    assert!(prepared.execute(Frame(&backend), &()).is_err());
+    let error = prepared.execute(Frame(&backend), &()).unwrap_err();
+    assert_eq!(error.into_backend(), FakeFailure("present"));
     assert_ne!(prepared.tex[0].cursor, before);
 }
 
@@ -706,6 +750,7 @@ fn backend_dynamic_draw_plan() {
     assert!(
         short
             .unwrap_err()
+            .into_graph()
             .to_string()
             .contains("received 100 bytes")
     );
@@ -713,6 +758,7 @@ fn backend_dynamic_draw_plan() {
     assert!(
         missing
             .unwrap_err()
+            .into_graph()
             .to_string()
             .contains("2 nodes received 1")
     );

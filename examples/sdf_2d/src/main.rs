@@ -157,8 +157,6 @@ impl Game for SDF2D {
             beat_proximity,
         };
 
-        self.graph.execute(renderer, &params)?;
-
-        Ok(())
+        self.graph.execute(renderer, &params)
     }
 }

@@ -11,7 +11,7 @@ is not a dependency; don't reintroduce it.
   resource creation from user input. Each member is a small `thiserror` type
   that carries the data needed to act on it, or a foreign error such as
   `io::Error` or `vk::Result`. Name sets with aliases (`PrepareShaderErrors`,
-  `ExecuteErrors<E>`, `Ktx2Errors`, …). Each crate keeps its types in an
+  `GraphFrameErrors`, `Ktx2Errors`, …). Each crate keeps its types in an
   `error` module.
 - **The renderer** uses `eros::Result<T>` (AnyError) only where crashing is the
   only option: init, swapchain recreation, frame submission, hot reload.
@@ -20,8 +20,9 @@ is not a dependency; don't reintroduce it.
   anything there, including typed graph errors.
 - **`Game::draw`** returns `Result<(), DrawError>` (see below).
 - **render-graph** never names backend errors. Each backend trait has an
-  associated error type, which becomes the last member of the graph's typed
-  sets (see `crates/render-graph/AGENTS.md`).
+  associated error type. `prepare` returns it as the last member of its typed
+  set; `execute` returns the frame backend's error directly (see
+  `crates/render-graph/AGENTS.md`).
 
 The runtime shader entry point uses `RuntimeShaderErrors` for reflection JSON
 and invalid SPIR-V stages (`InvalidSpirv`). In debug builds, pipeline creation
@@ -61,13 +62,12 @@ It is a plain enum, not an eros union:
   size, index range), still typed. Narrow it with `adapter.union().narrow::<E, _>()`
   or inspect with `adapter.as_ref().downcast_inner_ref::<E>()`.
 
-A graph draw is `self.graph.execute(renderer, &params)?; Ok(())`. `?` uses
-`From<ErrorUnion<GraphExecuteErrors>> for DrawError`: a held `DrawError` comes
-back as is (context attached to the execute union moves onto a `Frame`/`Graph`
-inner union; `Upload`/`Indirect` carry no diagnostics), and the graph's own
-errors become `Graph` with every diagnostic kept. A direct draw is the tail
-expression. Inside `draw`, an AnyError (`eros::ErrorUnion`) converts with `?`
-into `Frame`.
+`PreparedRenderGraph::execute` returns the frame backend's error, so both a
+graph draw (`self.graph.execute(renderer, &params)`) and a direct draw can be
+the tail expression of `draw`. Graph errors become `Graph` via
+`From<ErrorUnion<GraphFrameErrors>> for DrawError`, preserving context and
+backtrace; submission errors are returned as is. Inside `draw`, an AnyError
+(`eros::ErrorUnion`) converts with `?` into `Frame`.
 
 Turning a `DrawError` into AnyError: call `DrawError::into_union()`, which
 unwraps the `Frame`/`Graph` adapters so their context lines and backtrace stay

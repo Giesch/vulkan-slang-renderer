@@ -148,7 +148,6 @@ impl Game for KochCurve {
                 sphere_blend: self.edit_state.sphere_blend.value,
                 rotation_speed: self.edit_state.rotation_speed.value,
             },
-        )?;
-        Ok(())
+        )
     }
 }

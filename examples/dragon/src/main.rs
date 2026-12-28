@@ -70,8 +70,6 @@ impl Game for Dragon {
             _padding_0: Default::default(),
         };
 
-        self.graph.execute(renderer, &dragon_params)?;
-
-        Ok(())
+        self.graph.execute(renderer, &dragon_params)
     }
 }

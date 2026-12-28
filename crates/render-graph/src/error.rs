@@ -1,16 +1,17 @@
 //! Typed render-graph errors, one small type per failure kind.
 //!
-//! Each graph stage returns an [`eros::Result`] over a named error set:
+//! Each graph stage reports a named error set:
 //!
 //! - [`RenderGraph::new`](crate::RenderGraph::new): [`NewErrors`]
 //! - [`RenderGraph::prepare`](crate::RenderGraph::prepare): [`PrepareErrors`]
 //! - [`GraphNode::plan`](crate::GraphNode::plan): [`PlanErrors`]
 //! - [`PreparedRenderGraph::execute`](crate::PreparedRenderGraph::execute):
-//!   [`ExecuteErrors`]
+//!   the frame backend's own error, built from [`GraphFrameErrors`] when the
+//!   graph itself rejects the frame
 //!
 //! Backend failures the graph cannot name (allocation, device, submission)
-//! travel as the backend's own associated error type, the last member of the
-//! prepare and execute sets.
+//! travel as the backend's own associated error type: the last member of the
+//! prepare set, and the whole error type of `execute`.
 
 use crate::runtime::{GraphError, validation_message};
 
@@ -144,14 +145,15 @@ pub type PlanErrors = (
     IndexRangeOutOfBounds,
 );
 
-/// Errors from [`PreparedRenderGraph::execute`](crate::PreparedRenderGraph::execute);
-/// `E` is the frame backend's [`FrameBackend::Error`](crate::backend::FrameBackend::Error).
-pub type ExecuteErrors<E> = (
+/// The graph's own per-frame errors: a dropped buffer or a planning failure.
+/// [`PreparedRenderGraph::execute`](crate::PreparedRenderGraph::execute)
+/// converts them into
+/// [`FrameBackend::Error`](crate::backend::FrameBackend::Error).
+pub type GraphFrameErrors = (
     UniformBufferDropped,
     BufferDropped,
     FrameValueCountMismatch,
     UploadExceedsCapacity,
     UniformSizeMismatch,
     IndexRangeOutOfBounds,
-    E,
 );

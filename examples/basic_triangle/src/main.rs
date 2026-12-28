@@ -72,9 +72,7 @@ impl Game for BasicTriangle {
         let aspect_ratio = renderer.aspect_ratio();
         let mvp = make_basic_mvp_matrices(aspect_ratio);
 
-        self.graph.execute(renderer, &TriangleParamsData { mvp })?;
-
-        Ok(())
+        self.graph.execute(renderer, &TriangleParamsData { mvp })
     }
 }
 

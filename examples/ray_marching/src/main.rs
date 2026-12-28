@@ -185,9 +185,7 @@ impl Game for RayMarching {
             resolution,
         );
 
-        self.graph.execute(renderer, &frame)?;
-
-        Ok(())
+        self.graph.execute(renderer, &frame)
     }
 }
 

@@ -158,9 +158,7 @@ impl Game for DepthTextureGame {
         let mvp = make_mvp_matrices(elapsed, aspect_ratio);
         let params = DepthTextureParamsData { mvp };
 
-        self.graph.execute(renderer, &params)?;
-
-        Ok(())
+        self.graph.execute(renderer, &params)
     }
 }
 

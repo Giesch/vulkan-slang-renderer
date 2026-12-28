@@ -129,8 +129,7 @@ impl Game for Particles {
                     particle_count: NUM_PARTICLES,
                 },
             ),
-        )?;
-        Ok(())
+        )
     }
 }
 

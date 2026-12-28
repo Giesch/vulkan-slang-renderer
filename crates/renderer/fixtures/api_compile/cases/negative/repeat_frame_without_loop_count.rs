@@ -42,8 +42,7 @@ fn execute(
     prepared: &mut PreparedRenderGraph<Graph>,
     frame: FrameRenderer<'_>,
 ) -> Result<(), DrawError> {
-    prepared.execute(frame, &(3, SimParamsData { delta_time: 0.016 }))?;
-    Ok(())
+    prepared.execute(frame, &(3, SimParamsData { delta_time: 0.016 }))
 }
 
 fn main() {}

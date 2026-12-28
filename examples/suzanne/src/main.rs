@@ -153,9 +153,7 @@ impl Game for Suzanne {
         let time = elapsed.as_secs_f32();
         let params = SuzanneParamsData { mvp, time };
 
-        self.graph.execute(renderer, &params)?;
-
-        Ok(())
+        self.graph.execute(renderer, &params)
     }
 }
 

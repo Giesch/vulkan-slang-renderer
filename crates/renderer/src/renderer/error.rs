@@ -9,6 +9,8 @@
 
 use ash::vk;
 
+pub use mltrs_render_graph::error::GraphFrameErrors;
+
 pub use super::gpu_read::{
     GpuByteLengthMismatch, GpuReadErrors, InvalidGpuEnumTag, InvalidReadbackRange,
 };
@@ -320,10 +322,8 @@ pub struct IndexBufferNotLive {
 ///   ([`GraphFrameErrors`]: a dropped buffer or a planning failure), still
 ///   typed: narrow it with `.as_ref()` / `.union()` on the adapter.
 ///
-/// A graph draw converts with `?`: `self.graph.execute(frame, &params)?`
-/// turns the graph's [`GraphExecuteErrors`] into a `DrawError` (see the
-/// `From` impl). The direct-draw methods (`FrameRenderer::submit_draws`,
-/// `draw_*`) return `Result<(), DrawError>` themselves.
+/// `PreparedRenderGraph::execute` and the direct-draw methods
+/// (`FrameRenderer::submit_draws`, `draw_*`) return `Result<(), DrawError>`.
 ///
 /// `DrawError` implements `std::error::Error`, so `?` into an
 /// `eros::Result<T>` (AnyError) also compiles, but it wraps the whole enum as
@@ -367,65 +367,19 @@ impl From<eros::ErrorUnion> for DrawError {
     }
 }
 
-/// Lets a graph draw use `?`: `PreparedRenderGraph::execute` returns
-/// [`GraphExecuteErrors`] (the graph's own errors plus this backend's
-/// `DrawError`).
-///
-/// A held `DrawError` is returned as is. Context attached to the execute
-/// union (by a caller's `.context(..)` before `?`) is moved onto the inner
-/// union of a `Frame` or `Graph` error; for `Upload` and `Indirect` it is
-/// dropped together with the backtrace captured inside `execute`, since those
-/// variants carry no diagnostics. Any other error becomes
-/// [`DrawError::Graph`] with every diagnostic kept.
-impl From<eros::ErrorUnion<GraphExecuteErrors>> for DrawError {
-    fn from(error: eros::ErrorUnion<GraphExecuteErrors>) -> Self {
-        match error.narrow::<(DrawError,), _>() {
-            Ok(drawn) => {
-                let contexts: Vec<String> = drawn.contexts().map(ToString::to_string).collect();
-                match drawn.into_single() {
-                    Self::Frame(inner) => Self::Frame(with_contexts(inner.union(), contexts)),
-                    Self::Graph(inner) => Self::Graph(with_contexts(inner.union(), contexts)),
-                    other => other,
-                }
-            }
-            Err(graph) => Self::Graph(graph.adapter()),
-        }
+/// Used by [`PreparedRenderGraph::execute`](mltrs_render_graph::PreparedRenderGraph::execute)
+/// for the graph's own errors; keeps their type, context and backtrace.
+impl From<eros::ErrorUnion<GraphFrameErrors>> for DrawError {
+    fn from(error: eros::ErrorUnion<GraphFrameErrors>) -> Self {
+        Self::Graph(error.adapter())
     }
 }
-
-/// Re-attaches context lines (innermost first) to `union`, keeping its own.
-fn with_contexts<E: eros::TypeSet>(
-    union: eros::ErrorUnion<E>,
-    contexts: Vec<String>,
-) -> eros::ErrorUnionAdapter<E> {
-    contexts
-        .into_iter()
-        .fold(union, eros::ErrorUnion::context)
-        .adapter()
-}
-
-/// The render graph's own per-frame errors:
-/// [`ExecuteErrors`](mltrs_render_graph::error::ExecuteErrors) without the
-/// backend member. Held by [`DrawError::Graph`].
-pub type GraphFrameErrors = (
-    mltrs_render_graph::error::UniformBufferDropped,
-    mltrs_render_graph::error::BufferDropped,
-    mltrs_render_graph::error::FrameValueCountMismatch,
-    mltrs_render_graph::error::UploadExceedsCapacity,
-    mltrs_render_graph::error::UniformSizeMismatch,
-    mltrs_render_graph::error::IndexRangeOutOfBounds,
-);
 
 /// The renderer's [`PreparationBackend::PrepareError`](mltrs_render_graph::backend::PreparationBackend::PrepareError):
 /// allocating one graph texture failed.
 /// `ZeroTextureExtent` never occurs here: graph validation rejects zero
 /// extents first.
 pub type GraphImageError = eros::ErrorUnionAdapter<StorageTextureErrors>;
-
-/// What [`PreparedRenderGraph::execute`](mltrs_render_graph::PreparedRenderGraph::execute)
-/// returns for a [`FrameRenderer`](super::FrameRenderer): the graph's own
-/// per-frame errors plus the renderer's [`DrawError`].
-pub type GraphExecuteErrors = mltrs_render_graph::error::ExecuteErrors<DrawError>;
 
 #[cfg(test)]
 mod draw_error_tests {
@@ -442,7 +396,7 @@ mod draw_error_tests {
 
     #[test]
     fn graph_error_becomes_typed_graph_variant_with_context() {
-        let error: eros::ErrorUnion<GraphExecuteErrors> = eros::ErrorUnion::new(dropped());
+        let error: eros::ErrorUnion<GraphFrameErrors> = eros::ErrorUnion::new(dropped());
         let error = DrawError::from(error.context("Draw scene"));
         let DrawError::Graph(adapter) = &error else {
             panic!("expected DrawError::Graph, got {error:#?}");
@@ -455,28 +409,20 @@ mod draw_error_tests {
     }
 
     #[test]
-    fn held_draw_error_is_returned_and_keeps_frame_context() {
-        let frame = DrawError::from(eros::error!("device lost").context("Submit frame"));
-        let error: eros::ErrorUnion<GraphExecuteErrors> = eros::ErrorUnion::new(frame);
-        let error = DrawError::from(error.context("Draw scene"));
+    fn frame_error_keeps_context_in_union() {
+        let error = DrawError::from(eros::error!("device lost").context("Submit frame"));
         assert!(matches!(error, DrawError::Frame(_)), "{error:#?}");
 
         let report = format!("{:#?}", error.into_union());
-        for line in ["device lost", "Submit frame", "Draw scene"] {
+        for line in ["device lost", "Submit frame"] {
             assert!(report.contains(line), "missing {line:?} in {report}");
         }
     }
 
     #[test]
-    fn held_upload_rejection_is_returned_as_is() {
+    fn upload_rejection_is_the_union_root() {
         let rejected = UploadRejected::NotLive { index: 1 };
-        let error: eros::ErrorUnion<GraphExecuteErrors> =
-            eros::ErrorUnion::new(DrawError::from(rejected.clone()));
-        let error = DrawError::from(error);
-        assert!(
-            matches!(&error, DrawError::Upload(inner) if *inner == rejected),
-            "{error:#?}"
-        );
+        let error = DrawError::from(rejected.clone());
         assert_eq!(error.into_union().downcast_inner_ref(), Some(&rejected));
     }
 }
