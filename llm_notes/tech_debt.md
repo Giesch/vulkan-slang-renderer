@@ -1327,6 +1327,22 @@ time, decide whether to split value size from array stride so `Vec3` no longer
 needs a special case. Keep explicit reflected offsets, zeroed Rust padding, enum
 tag validation, and the exclusion of address and handle types.
 
+**Investigate first: `facet`.** Before building a GPU-specific reader, check
+whether `facet` can provide a more general solution: one decoder driven by a
+type's reflected `Shape` instead of a generated `read_gpu` per type. The
+workspace already depends on `facet` 0.42 with the `reflect` feature, and
+[`facet_egui.rs`](../crates/renderer/src/renderer/facet_egui.rs) walks shapes
+to build editor UI. Generated enums derive `Facet`; generated structs do not.
+`facet-reflect` can build a value field by field via `Partial`, and shapes
+expose field offsets and enum discriminants. Questions to answer:
+
+- How to handle `glam` types. Neither `facet` 0.42 nor `glam` implements
+  `Facet` for those types, and the orphan rule stops this workspace from adding
+  `Facet` impls. Check `facet`'s field proxies or a table of leaf decoders.
+- Whether Rust field offsets can stand in for the reflected shader offsets, or
+  whether the shader layout must be attached to the shape separately.
+- How to keep address and handle types unreadable at compile time.
+
 **Done means.** Runtime codecs and generated decoders share one length-check and
 error-construction path, with no copy in the template. Type names in errors are
 consistent across scalars, vectors, matrices, enums, and structs. A bad tag in a
