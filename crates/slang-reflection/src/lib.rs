@@ -48,6 +48,15 @@ impl ShaderStage {
             _ => None,
         }
     }
+
+    /// The stage part of compiled file names, e.g. `vert` in `sky.vert.spv`.
+    pub fn file_extension(self) -> &'static str {
+        match self {
+            Self::Vertex => "vert",
+            Self::Fragment => "frag",
+            Self::Compute => "comp",
+        }
+    }
 }
 
 impl std::fmt::Display for ShaderStage {

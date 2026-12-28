@@ -16,7 +16,8 @@ use heck::{ToSnakeCase, ToUpperCamelCase};
 pub use mltrs_slang_reflection::OptimizationLevel;
 use mltrs_slang_reflection::json::*;
 use mltrs_slang_reflection::{
-    prepare_reflected_compute_shader_with_optimization, prepare_reflected_shader_with_optimization,
+    ShaderStage, prepare_reflected_compute_shader_with_optimization,
+    prepare_reflected_shader_with_optimization,
 };
 
 use crate::error::{IoResultExt, PathIoError, ShaderReflectionFailed};
@@ -117,12 +118,12 @@ pub enum UnsupportedLogicalType {
     VectorWidth { count: usize },
     #[error("empty logical enum {type_name}")]
     EmptyEnum { type_name: String },
-    #[error("enum value outside {tag_type}: {type_name}.{case} = {value}")]
+    #[error("enum value outside {}: {type_name}.{case} = {value}", roc_tag_type(*tag_type))]
     EnumValueOutOfRange {
         type_name: String,
         case: String,
         value: i64,
-        tag_type: &'static str,
+        tag_type: EnumTagType,
     },
 }
 
@@ -278,11 +279,7 @@ pub fn write_precompiled_roc_shaders(config: RocConfig) -> eros::Result<(), Writ
                 .compute(&shader.reflection_json)
                 .with_context(|| format!("Derive logical Roc types for {input}"))
                 .widen()?;
-            stages.push((
-                "compute",
-                shader.compute_shader.shader_bytecode.to_vec(),
-                "comp",
-            ));
+            stages.push(shader.compute_shader);
             LoweredReflection::new(&shader.reflection_json, &mut types)
                 .with_context(|| format!("Lower reflection of {input} to Roc"))
                 .widen()?
@@ -294,24 +291,16 @@ pub fn write_precompiled_roc_shaders(config: RocConfig) -> eros::Result<(), Writ
                 .graphics(&shader.reflection_json)
                 .with_context(|| format!("Derive logical Roc types for {input}"))
                 .widen()?;
-            stages.push((
-                "vertex",
-                shader.vertex_shader.shader_bytecode.to_vec(),
-                "vert",
-            ));
-            stages.push((
-                "fragment",
-                shader.fragment_shader.shader_bytecode.to_vec(),
-                "frag",
-            ));
+            stages.push(shader.vertex_shader);
+            stages.push(shader.fragment_shader);
             LoweredReflection::new(&shader.reflection_json, &mut types)
                 .with_context(|| format!("Lower reflection of {input} to Roc"))
                 .widen()?
         };
         let mut stage_imports = Vec::new();
-        let mut stage_names = Vec::new();
-        for (stage, bytes, extension) in stages {
-            let filename = format!("{stem}.{extension}.spv");
+        for shader in stages {
+            let stage = shader.stage;
+            let filename = format!("{stem}.{}.spv", stage.file_extension());
             if binaries
                 .keys()
                 .any(|existing: &String| existing.eq_ignore_ascii_case(&filename))
@@ -320,15 +309,13 @@ pub fn write_precompiled_roc_shaders(config: RocConfig) -> eros::Result<(), Writ
             }
             let path = import_path(&roc, &compiled.join(&filename)).union()?;
             stage_imports.push(StageImport { stage, path });
-            stage_names.push(stage);
-            binaries.insert(filename, bytes);
+            binaries.insert(filename, shader.shader_bytecode);
         }
         let shader_module = ShaderModule {
             module: module.clone(),
             stage_imports,
             struct_types: types.definitions(),
             reflection,
-            stages: stage_names,
         };
         roc_files.insert(
             format!("{module}.roc"),
@@ -751,7 +738,7 @@ impl StructTypeDef {
 }
 
 struct StageImport {
-    stage: &'static str,
+    stage: ShaderStage,
     path: String,
 }
 
@@ -795,7 +782,6 @@ struct ShaderModule {
     stage_imports: Vec<StageImport>,
     struct_types: Vec<StructTypeDef>,
     reflection: LoweredReflection,
-    stages: Vec<&'static str>,
 }
 
 struct AtlasEntry {
@@ -1300,9 +1286,9 @@ impl Logical {
                 for case in &enum_type.cases {
                     let tag = identifier(&case.name, true).union()?;
                     names.insert(&tag, &case.name).union()?;
-                    let (in_range, tag_type) = match enum_type.tag_type {
-                        EnumTagType::Uint32 => (u32::try_from(case.value).is_ok(), "U32"),
-                        EnumTagType::Int32 => (i32::try_from(case.value).is_ok(), "I32"),
+                    let in_range = match enum_type.tag_type {
+                        EnumTagType::Uint32 => u32::try_from(case.value).is_ok(),
+                        EnumTagType::Int32 => i32::try_from(case.value).is_ok(),
                     };
                     eros::ensure!(
                         in_range,
@@ -1310,7 +1296,7 @@ impl Logical {
                             type_name: enum_type.type_name.clone(),
                             case: case.name.clone(),
                             value: case.value,
-                            tag_type,
+                            tag_type: enum_type.tag_type,
                         }
                     );
                     cases.push(EnumArm {
@@ -1322,10 +1308,7 @@ impl Logical {
                 let definition = LogicalEnumTemplate {
                     name,
                     value_name: identifier(&enum_type.type_name, false).union()?,
-                    numeric: match enum_type.tag_type {
-                        EnumTagType::Uint32 => "U32",
-                        EnumTagType::Int32 => "I32",
-                    },
+                    numeric: roc_tag_type(enum_type.tag_type),
                     cases,
                 };
 
@@ -1391,6 +1374,13 @@ fn scalar(scalar: ScalarType) -> &'static str {
         ScalarType::Int32 => "I32",
         ScalarType::Uint32 => "U32",
         ScalarType::Uint64 => "U64",
+    }
+}
+
+fn roc_tag_type(tag: EnumTagType) -> &'static str {
+    match tag {
+        EnumTagType::Uint32 => "U32",
+        EnumTagType::Int32 => "I32",
     }
 }
 
@@ -1801,7 +1791,6 @@ mod tests {
             stage_imports: vec![],
             struct_types: types.definitions(),
             reflection,
-            stages: vec![],
         }
         .render()
         .unwrap()
@@ -2287,6 +2276,37 @@ expect GeneratedSyntheticCompute.reflection.pipeline_layout.bindless_heap_set ==
             logical.definitions["mode"].1,
             "Mode : [Off, On]\n\nmode_tag : Mode -> I32\nmode_tag = |value| {\n    match value {\n        Off => -1\n        On => 1\n    }\n}"
         );
+    }
+
+    #[test]
+    fn logical_enum_values_outside_the_tag_type_are_rejected() {
+        let mut logical = Logical::default();
+        let field = StructField::Enum(EnumStructField {
+            field_name: "mode".into(),
+            binding: Binding::Uniform(OffsetSizeBinding { offset: 0, size: 4 }),
+            enum_type: EnumFieldType {
+                type_name: "Mode".into(),
+                tag_type: EnumTagType::Uint32,
+                cases: vec![EnumCase {
+                    name: "Off".into(),
+                    value: -1,
+                }],
+            },
+        });
+
+        let error = logical
+            .field(&field)
+            .unwrap_err()
+            .narrow::<UnsupportedLogicalType, _>()
+            .expect("an out-of-range value must be an UnsupportedLogicalType");
+        assert_eq!(error.to_string(), "enum value outside U32: Mode.Off = -1");
+        assert!(matches!(
+            error,
+            UnsupportedLogicalType::EnumValueOutOfRange {
+                tag_type: EnumTagType::Uint32,
+                ..
+            }
+        ));
     }
 
     #[test]

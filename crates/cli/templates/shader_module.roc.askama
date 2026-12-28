@@ -9,11 +9,11 @@ import "{{ import.path }}" as {{ import.stage }}_bytes : List(U8)
 {% endfor %}
     reflection : ShaderReflection.{{ reflection.roc_type }}
     reflection = {{ reflection.value }}
-{%- if !stages.is_empty() %}
+{%- if !stage_imports.is_empty() %}
 
     stages = {
-{%- for stage in stages %}
-        {{ stage }}: {{ stage }}_bytes,
+{%- for import in stage_imports %}
+        {{ import.stage }}: {{ import.stage }}_bytes,
 {%- endfor %}
     }
 {%- endif %}
