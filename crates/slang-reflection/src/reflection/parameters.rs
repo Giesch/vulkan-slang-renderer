@@ -62,12 +62,11 @@ pub fn reflect_entry_points(
 
             let entry_point_param_json = match type_layout.kind() {
                 slang::TypeKind::Struct if is_vertex_stage => {
-                    return Err(VertexStructInput {
+                    eros::bail!(VertexStructInput {
                         entry_point_name,
                         parameter_name,
                         type_name: type_layout.name().unwrap_or("<unnamed>").to_string(),
-                    })
-                    .union();
+                    });
                 }
 
                 slang::TypeKind::Struct => {
@@ -142,10 +141,10 @@ pub fn reflect_entry_points(
         source_file_name: source_file_name.to_string(),
     };
     let Some(vertex_entry_point) = vertex_entry_point else {
-        return Err(missing(ShaderStage::Vertex)).union();
+        eros::bail!(missing(ShaderStage::Vertex));
     };
     let Some(fragment_entry_point) = fragment_entry_point else {
-        return Err(missing(ShaderStage::Fragment)).union();
+        eros::bail!(missing(ShaderStage::Fragment));
     };
 
     let entry_points = VertFragEntryPoints {
@@ -184,7 +183,7 @@ fn reflect_global_parameters(
         let is_push_constant = is_constant_buffer && annotated_as_push_constant;
 
         if type_layout.kind() != slang::TypeKind::ParameterBlock && !is_push_constant {
-            return Err(UnsupportedGlobalParameter { parameter_name }).union();
+            eros::bail!(UnsupportedGlobalParameter { parameter_name });
         }
 
         if is_push_constant {
@@ -192,11 +191,10 @@ fn reflect_global_parameters(
             // relying on slang emitting a single range; a second block would
             // silently overlap the first rather than sit after it.
             if let Some(first) = push_constant_block {
-                return Err(InvalidPushConstantBlock::Duplicate {
+                eros::bail!(InvalidPushConstantBlock::Duplicate {
                     parameter_name,
                     first,
-                })
-                .union();
+                });
             }
             push_constant_block = Some(parameter_name.clone());
         }
@@ -334,11 +332,10 @@ fn reflect_struct_fields(
             && declared.kind() == slang::TypeKind::Enum
         {
             let Some(binding) = binding.filter(Binding::occupies_bytes) else {
-                return Err(FieldOutsideUniformLayout {
+                eros::bail!(FieldOutsideUniformLayout {
                     field_name,
                     kind: UniformOnlyFieldKind::Enum,
-                })
-                .union();
+                });
             };
 
             let enum_struct_field = reflect_enum_field(field_name, binding, declared).union()?;
@@ -405,12 +402,11 @@ fn reflect_struct_fields(
                     }
 
                     (binding, semantic) => {
-                        return Err(UnexpectedVectorBinding {
+                        eros::bail!(UnexpectedVectorBinding {
                             field_name,
                             binding,
                             semantic,
-                        })
-                        .union();
+                        });
                     }
                 };
 
@@ -464,7 +460,7 @@ fn reflect_struct_fields(
                         }
                     }
                     slang::BaseShape::StructuredBuffer => {
-                        return Err(StructuredBufferField { field_name }).union();
+                        eros::bail!(StructuredBufferField { field_name });
                     }
                     s => todo!("unhandled slang base shape: {s:?}"),
                 };
@@ -531,13 +527,13 @@ fn reflect_struct_fields(
                     .next()
                     .map(str::trim)
                     .unwrap_or_default();
-                if layout_arg != "Std430DataLayout" {
-                    return Err(UnsupportedPointer::NonStd430Layout {
+                eros::ensure!(
+                    layout_arg == "Std430DataLayout",
+                    UnsupportedPointer::NonStd430Layout {
                         field_name,
                         pointer_type: ptr_type_name,
-                    })
-                    .union();
-                }
+                    }
+                );
 
                 // The Access generic argument prints as its enum case name
                 // (e.g. `Ptr<T, Access.Read, AddressSpace.Device, Std430DataLayout>`).
@@ -566,25 +562,24 @@ fn reflect_struct_fields(
                     .type_layout(pointee_ty, slang::LayoutRules::DefaultStructuredBuffer)
                     .expect("failed to lay out pointer pointee type");
 
-                if pointee_layout.kind() != slang::TypeKind::Struct {
-                    return Err(UnsupportedPointer::NonStructPointee {
+                eros::ensure!(
+                    pointee_layout.kind() == slang::TypeKind::Struct,
+                    UnsupportedPointer::NonStructPointee {
                         field_name,
                         pointee_kind: format!("{:?}", pointee_layout.kind()),
-                    })
-                    .union();
-                }
+                    }
+                );
 
                 let pointee_type_name = pointee_layout.name().unwrap().to_string();
 
                 // Pointee fields embed inline in the reflection JSON, so a
                 // pointer cycle cannot be represented.
                 if pointee_stack.contains(&pointee_type_name) {
-                    return Err(UnsupportedPointer::Cycle {
+                    eros::bail!(UnsupportedPointer::Cycle {
                         field_name,
                         pointee_type_name,
                         chain: pointee_stack.clone(),
-                    })
-                    .union();
+                    });
                 }
                 pointee_stack.push(pointee_type_name.clone());
                 let pointee_fields =
@@ -607,11 +602,10 @@ fn reflect_struct_fields(
 
             slang::TypeKind::Array => {
                 let Some(field_binding) = binding.filter(Binding::occupies_bytes) else {
-                    return Err(FieldOutsideUniformLayout {
+                    eros::bail!(FieldOutsideUniformLayout {
                         field_name,
                         kind: UniformOnlyFieldKind::Array,
-                    })
-                    .union();
+                    });
                 };
 
                 let element_count = field_type_layout
@@ -685,23 +679,22 @@ fn reflect_handle_field(
     // Splitting it off first matters: accepting would emit one 8-byte field for
     // a 32-byte slot, and the resulting failure is a compile error inside
     // *generated* code rather than a message naming the field.
-    if !declared_name.ends_with('>') {
-        return Err(UnsupportedDescriptorHandle::Array {
+    eros::ensure!(
+        declared_name.ends_with('>'),
+        UnsupportedDescriptorHandle::Array {
             field_name,
             declared_name: declared_name.to_string(),
-        })
-        .union();
-    }
+        }
+    );
 
     let Some(inner) = declared_name
         .strip_prefix("DescriptorHandle<")
         .and_then(|s| s.strip_suffix('>'))
     else {
-        return Err(UnsupportedDescriptorHandle::Unparseable {
+        eros::bail!(UnsupportedDescriptorHandle::Unparseable {
             field_name,
             declared_name: declared_name.to_string(),
-        })
-        .union();
+        });
     };
 
     let shape = if inner.starts_with("Sampler2D<") {
@@ -709,11 +702,10 @@ fn reflect_handle_field(
     } else if inner.starts_with("RWTexture2D<") {
         DescriptorHandleShape::RwTexture2D
     } else {
-        return Err(UnsupportedDescriptorHandle::UnsupportedShape {
+        eros::bail!(UnsupportedDescriptorHandle::UnsupportedShape {
             field_name,
             declared_name: declared_name.to_string(),
-        })
-        .union();
+        });
     };
 
     // A handle in a varying-input position reflects as VaryingInput, which
@@ -721,11 +713,10 @@ fn reflect_handle_field(
     // here rather than in the Vector arm is also what keeps the guard above
     // ungated on the binding.
     let Some(binding) = binding.filter(Binding::occupies_bytes) else {
-        return Err(FieldOutsideUniformLayout {
+        eros::bail!(FieldOutsideUniformLayout {
             field_name,
             kind: UniformOnlyFieldKind::DescriptorHandle,
-        })
-        .union();
+        });
     };
 
     Ok(DescriptorHandleStructField {
@@ -938,22 +929,20 @@ pub fn reflect_compute_entry_point(
             }
 
             other => {
-                return Err(UnexpectedEntryPointStage {
+                eros::bail!(UnexpectedEntryPointStage {
                     expected: ShaderStage::Compute,
                     found: format!("{other:?}"),
                     source_file_name: source_file_name.to_string(),
-                })
-                .union();
+                });
             }
         }
     }
 
     let Some((compute_entry_point, workgroup_size)) = compute_entry_point else {
-        return Err(MissingEntryPoint {
+        eros::bail!(MissingEntryPoint {
             stage: ShaderStage::Compute,
             source_file_name: source_file_name.to_string(),
-        })
-        .union();
+        });
     };
 
     Ok(ComputeParameters {

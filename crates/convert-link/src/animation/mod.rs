@@ -36,9 +36,10 @@ pub fn j3d_single_chunk(
     expected_type: &[u8; 4],
     expected_chunk: &[u8; 4],
 ) -> eros::Result<ChunkHeader, HeaderErrors> {
-    if data.len() < 0x28 {
-        return Err(InvalidJ3dHeader::TooShort { len: data.len() }).union();
-    }
+    eros::ensure!(
+        data.len() >= 0x28,
+        InvalidJ3dHeader::TooShort { len: data.len() }
+    );
     let fourcc = |off: usize| -> [u8; 4] { data[off..off + 4].try_into().expect("4 bytes") };
     let check = |field: &'static str, off: usize, expected: &[u8; 4]| {
         let found = fourcc(off);
@@ -56,33 +57,35 @@ pub fn j3d_single_chunk(
     check("magic", 0, b"J3D1")?;
     check("file type", 4, expected_type)?;
     let length = u32_at(data, 8, "file length").widen()? as usize;
-    if length != data.len() {
-        return Err(InvalidJ3dHeader::FileLength {
+    eros::ensure!(
+        length == data.len(),
+        InvalidJ3dHeader::FileLength {
             declared: length,
             actual: data.len(),
-        })
-        .union();
-    }
+        }
+    );
     let nchunks = u32_at(data, 0xC, "chunk count").widen()?;
-    if nchunks != 1 {
-        return Err(InvalidJ3dHeader::ChunkCount { found: nchunks }).union();
-    }
+    eros::ensure!(
+        nchunks == 1,
+        InvalidJ3dHeader::ChunkCount { found: nchunks }
+    );
     check("chunk", 0x20, expected_chunk)?;
     let chunk_size = u32_at(data, 0x24, "chunk size").widen()? as u64;
-    if chunk_size < 0x18 {
-        return Err(InvalidJ3dHeader::ChunkTooSmall { size: chunk_size }).union();
-    }
+    eros::ensure!(
+        chunk_size >= 0x18,
+        InvalidJ3dHeader::ChunkTooSmall { size: chunk_size }
+    );
     // u64 arithmetic: a hostile 0xFFFFFFFF size word must not wrap on 32-bit
     // hosts before the bound is applied.
     let chunk_end = 0x20u64 + chunk_size;
-    if chunk_end > data.len() as u64 + 0x20 {
-        return Err(InvalidJ3dHeader::ChunkOverrun {
+    eros::ensure!(
+        chunk_end <= data.len() as u64 + 0x20,
+        InvalidJ3dHeader::ChunkOverrun {
             size: chunk_size,
             past: chunk_end - data.len() as u64,
             file_len: data.len(),
-        })
-        .union();
-    }
+        }
+    );
     Ok(ChunkHeader {
         chunk_size: chunk_size as usize,
     })
@@ -105,10 +108,9 @@ pub fn pool<'a>(
     what: &str,
 ) -> eros::Result<&'a [u8], PoolErrors> {
     let Some(end) = off.checked_add(len) else {
-        return Err(RangeOverflow {
+        eros::bail!(RangeOverflow {
             what: what.to_string(),
-        })
-        .union();
+        });
     };
     chunk
         .get(off..end)
@@ -165,15 +167,15 @@ pub fn check_descriptor(
     };
     let start = desc.index as usize;
     let end = start + words_needed;
-    if end > pool_words {
-        return Err(KeyDataOutOfPool {
+    eros::ensure!(
+        end <= pool_words,
+        KeyDataOutOfPool {
             what: what.to_string(),
             start,
             end,
             pool_words,
-        })
-        .union();
-    }
+        }
+    );
     Ok(())
 }
 

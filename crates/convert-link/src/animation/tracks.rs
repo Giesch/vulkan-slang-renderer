@@ -61,23 +61,22 @@ fn strictly_increasing(
 ) -> eros::Result<(), TrackErrors> {
     let mut prev: Option<f32> = None;
     for (k, t) in times.enumerate() {
-        if !t.is_finite() {
-            return Err(NonFiniteValue {
+        eros::ensure!(
+            t.is_finite(),
+            NonFiniteValue {
                 what: what.to_string(),
                 field: format!("key {k} time"),
                 value: t,
-            })
-            .union();
-        }
+            }
+        );
         if let Some(p) = prev
             && t <= p
         {
-            return Err(KeyTimesNotIncreasing {
+            eros::bail!(KeyTimesNotIncreasing {
                 what: what.to_string(),
                 time: t,
                 previous: p,
-            })
-            .union();
+            });
         }
         prev = Some(t);
     }

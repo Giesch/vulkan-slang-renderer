@@ -31,6 +31,19 @@ entry point takes a struct parameter or does not match the draw-call kind.
 `InvalidIndices`. Byte-sized uniform creation reports `EmptyUniformBuffer`
 before allocation when its requested size is zero.
 
+## Returning a new error
+
+In functions returning `eros::Result`, return a new error with
+`eros::bail!(error)` instead of `return Err(error).union()`. Use
+`eros::ensure!(condition, error)` when the success condition is a simple
+positive expression without side effects. Prefer `if` with `bail!` when
+`ensure!` would need an added `!`. Both macros infer the error set and check
+membership at compile time.
+
+They always return an `ErrorUnion`, so functions returning a plain
+`Result<T, ConcreteError>` keep `return Err(error)`. Use `.union()` to convert
+an existing `Result`.
+
 ## `DrawError`: the frame error
 
 `DrawError` (`crates/renderer/src/renderer/error.rs`) is the error of

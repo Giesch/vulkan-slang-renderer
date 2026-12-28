@@ -201,20 +201,19 @@ pub fn write_precompiled_roc_shaders(config: RocConfig) -> eros::Result<(), Writ
             None
         };
         if let Some(invalid) = invalid {
-            return Err(invalid).union();
+            eros::bail!(invalid);
         }
     }
 
     if overlap(&roc, &compiled) {
-        return Err(InvalidProjectLayout::OutputsOverlap { roc, compiled }).union();
+        eros::bail!(InvalidProjectLayout::OutputsOverlap { roc, compiled });
     }
 
     let Some(search) = source.to_str() else {
-        return Err(NonUtf8Path {
+        eros::bail!(NonUtf8Path {
             what: "shader source path",
             path: source,
-        })
-        .union();
+        });
     };
     let mut inputs = Vec::new();
     let entries = fs::read_dir(&source)
@@ -223,17 +222,17 @@ pub fn write_precompiled_roc_shaders(config: RocConfig) -> eros::Result<(), Writ
         .union()?;
     for entry in entries {
         let Ok(name) = entry.file_name().into_string() else {
-            return Err(NonUtf8Path {
+            eros::bail!(NonUtf8Path {
                 what: "shader source filename",
                 path: entry.path(),
-            })
-            .union();
+            });
         };
         let is_shader_source = name.ends_with(".shader.slang") || name.ends_with(".compute.slang");
         if is_shader_source {
-            if !entry.path().is_file() {
-                return Err(InvalidProjectLayout::SourceNotAFile { name }).union();
-            }
+            eros::ensure!(
+                entry.path().is_file(),
+                InvalidProjectLayout::SourceNotAFile { name }
+            );
             inputs.push(name);
         }
     }
@@ -330,7 +329,7 @@ pub fn write_precompiled_roc_shaders(config: RocConfig) -> eros::Result<(), Writ
                 .keys()
                 .any(|existing: &String| existing.eq_ignore_ascii_case(&filename))
             {
-                return Err(NameCollision::SpirvFilename { filename }).union();
+                eros::bail!(NameCollision::SpirvFilename { filename });
             }
             let path = import_path(&roc, &compiled.join(&filename)).union()?;
             stage_imports.push(StageImport { stage, path });
@@ -720,12 +719,11 @@ impl StructTypes {
         match self.definitions.get(&name) {
             Some(previous) => {
                 if previous.type_name != type_name || previous.fields != fields {
-                    return Err(IncompatibleStructTypes {
+                    eros::bail!(IncompatibleStructTypes {
                         type_name: type_name.into(),
                         previous: previous.type_name.clone(),
                         generated: name,
-                    })
-                    .union();
+                    });
                 }
             }
             None => {
@@ -1159,18 +1157,16 @@ impl Logical {
         .any(|reserved| reserved.eq_ignore_ascii_case(&name))
             || is_builtin_alias(&name);
         if reserved {
-            return Err(LogicalTypeCollision::Builtin {
+            eros::bail!(LogicalTypeCollision::Builtin {
                 original: original.into(),
-            })
-            .union();
+            });
         }
         if let Some((previous, body)) = self.definitions.get(&name.to_ascii_lowercase()) {
             if previous != original || body != &definition {
-                return Err(LogicalTypeCollision::Incompatible {
+                eros::bail!(LogicalTypeCollision::Incompatible {
                     original: original.into(),
                     previous: previous.clone(),
-                })
-                .union();
+                });
             }
         } else {
             self.definitions
@@ -1230,14 +1226,14 @@ impl Logical {
                 let is_supported_matrix = matrix_field.row_count == 4
                     && matrix_field.column_count == 4
                     && !matches!(scalar, ScalarType::Uint64);
-                if !is_supported_matrix {
-                    return Err(UnsupportedLogicalType::Matrix {
+                eros::ensure!(
+                    is_supported_matrix,
+                    UnsupportedLogicalType::Matrix {
                         rows: matrix_field.row_count,
                         columns: matrix_field.column_count,
                         scalar,
-                    })
-                    .union();
-                }
+                    }
+                );
                 self.matrix(scalar)?
             }
             StructField::Resource(resource_field) => {
@@ -1258,13 +1254,13 @@ impl Logical {
             StructField::Array(array_field) => {
                 let is_supported_element = array_field.element_stride == 16
                     && !matches!(array_field.element_scalar_type, ScalarType::Uint64);
-                if !is_supported_element {
-                    return Err(UnsupportedLogicalType::ArrayElement {
+                eros::ensure!(
+                    is_supported_element,
+                    UnsupportedLogicalType::ArrayElement {
                         stride: array_field.element_stride,
                         scalar: array_field.element_scalar_type,
-                    })
-                    .union();
-                }
+                    }
+                );
 
                 fragment(&RocApplyTemplate {
                     head: "List".into(),
@@ -1278,10 +1274,9 @@ impl Logical {
                 let mut names = Names::default();
                 let mut cases = Vec::new();
                 if enum_type.cases.is_empty() {
-                    return Err(UnsupportedLogicalType::EmptyEnum {
+                    eros::bail!(UnsupportedLogicalType::EmptyEnum {
                         type_name: enum_type.type_name.clone(),
-                    })
-                    .union();
+                    });
                 }
 
                 for case in &enum_type.cases {
@@ -1291,15 +1286,15 @@ impl Logical {
                         EnumTagType::Uint32 => (u32::try_from(case.value).is_ok(), "U32"),
                         EnumTagType::Int32 => (i32::try_from(case.value).is_ok(), "I32"),
                     };
-                    if !in_range {
-                        return Err(UnsupportedLogicalType::EnumValueOutOfRange {
+                    eros::ensure!(
+                        in_range,
+                        UnsupportedLogicalType::EnumValueOutOfRange {
                             type_name: enum_type.type_name.clone(),
                             case: case.name.clone(),
                             value: case.value,
                             tag_type,
-                        })
-                        .union();
-                    }
+                        }
+                    );
                     cases.push(EnumArm {
                         tag,
                         value: case.value,

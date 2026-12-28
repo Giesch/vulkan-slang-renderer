@@ -1364,13 +1364,13 @@ impl<N: GraphNode> GraphNode for Vec<N> {
     }
 
     fn plan(&self, frame_data: &Self::Frame, cx: &mut PlanCtx<'_>) -> eros::Result<(), PlanErrors> {
-        if frame_data.len() != self.len() {
-            return Err(FrameValueCountMismatch {
+        eros::ensure!(
+            frame_data.len() == self.len(),
+            FrameValueCountMismatch {
                 nodes: self.len(),
                 values: frame_data.len(),
-            })
-            .union();
-        }
+            }
+        );
         for (node, frame) in self.iter().zip(frame_data) {
             node.plan(frame, cx)?;
         }
@@ -1675,9 +1675,10 @@ impl<N: GraphNode> RenderGraph<N> {
                 vec![]
             }
         };
-        if !errors.is_empty() {
-            return Err(GraphValidationFailed { problems: errors }).union();
-        }
+        eros::ensure!(
+            errors.is_empty(),
+            GraphValidationFailed { problems: errors }
+        );
 
         let buffer_slots = lowered
             .desc
@@ -1722,9 +1723,10 @@ impl<N: GraphNode> RenderGraph<N> {
     {
         let max = renderer.max_image_dimension_2d();
         let textures = validate::extent_limit_errors(&self.texture_decls, max);
-        if !textures.is_empty() {
-            return Err(TextureExtentsExceedDevice { max, textures }).union();
-        }
+        eros::ensure!(
+            textures.is_empty(),
+            TextureExtentsExceedDevice { max, textures }
+        );
 
         let mut phys = vec![];
         let mut keep_alive = vec![];
@@ -1783,9 +1785,10 @@ impl<N: GraphNode, B: BackendTypes> PreparedRenderGraph<N, B> {
     // that keep resources alive while a graph referencing them is alive.
     fn validate_buffers(&self, lookup: &dyn FrameLookup) -> eros::Result<(), BufferLivenessErrors> {
         for index in &self.uniform_slots {
-            if !lookup.uniform_live(*index) {
-                return Err(UniformBufferDropped { slot: *index }).union();
-            }
+            eros::ensure!(
+                lookup.uniform_live(*index),
+                UniformBufferDropped { slot: *index }
+            );
         }
 
         for slot in &self.buffer_slots {
@@ -1796,14 +1799,14 @@ impl<N: GraphNode, B: BackendTypes> PreparedRenderGraph<N, B> {
                 | desc::BufferKind::Immutable
                 | desc::BufferKind::Storage => lookup.storage_live(slot.index),
             };
-            if !live {
-                return Err(BufferDropped {
+            eros::ensure!(
+                live,
+                BufferDropped {
                     name: slot.name.clone(),
                     kind: slot.kind.name(),
                     slot: slot.index,
-                })
-                .union();
-            }
+                }
+            );
         }
 
         Ok(())

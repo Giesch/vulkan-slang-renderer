@@ -11,7 +11,6 @@ use std::ffi::CString;
 use std::io::Cursor;
 
 use ash::util::read_spv;
-#[allow(unused_imports)]
 use eros::IntoUnion as _;
 use facet::Facet;
 use serde::Serialize;
@@ -139,14 +138,14 @@ impl GPURead for ReadbackOutput {
     const GPU_SIZE: usize = 160;
 
     fn read_gpu(bytes: &[u8]) -> eros::Result<Self, GpuReadErrors> {
-        if bytes.len() != Self::GPU_SIZE {
-            return Err(GpuByteLengthMismatch {
+        eros::ensure!(
+            bytes.len() == Self::GPU_SIZE,
+            GpuByteLengthMismatch {
                 type_name: "ReadbackOutput",
                 expected: Self::GPU_SIZE,
                 actual: bytes.len(),
-            })
-            .union();
-        }
+            }
+        );
 
         Ok(Self {
             marker: GPURead::read_gpu(&bytes[0..4])?,
@@ -165,14 +164,14 @@ impl GPURead for ReadbackInner {
     const GPU_SIZE: usize = 16;
 
     fn read_gpu(bytes: &[u8]) -> eros::Result<Self, GpuReadErrors> {
-        if bytes.len() != Self::GPU_SIZE {
-            return Err(GpuByteLengthMismatch {
+        eros::ensure!(
+            bytes.len() == Self::GPU_SIZE,
+            GpuByteLengthMismatch {
                 type_name: "ReadbackInner",
                 expected: Self::GPU_SIZE,
                 actual: bytes.len(),
-            })
-            .union();
-        }
+            }
+        );
 
         Ok(Self {
             xy: GPURead::read_gpu(&bytes[0..8])?,

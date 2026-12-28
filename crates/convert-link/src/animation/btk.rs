@@ -19,7 +19,7 @@
 //! The main table uses the same axis-major grouping as ANK1: target *t*
 //! occupies entries `3t`, `3t+1`, `3t+2` (texture axes s, t, q).
 
-use eros::{Context, IntoUnion, ReshapeUnion, context};
+use eros::{Context, ReshapeUnion, context};
 
 use gx::animation_manifest::{BtkClip, BtkPostSet, BtkTarget};
 
@@ -38,49 +38,48 @@ pub fn parse(data: &[u8], _what: &str) -> eros::Result<BtkClip, AnimationParseEr
     let chunk = super::chunk_slice(data, &header);
 
     let track_count = super::u16_at(chunk, 0x0C, "TTK1 track count").widen()? as usize;
-    if !track_count.is_multiple_of(3) {
-        return Err(InvalidCount {
+    eros::ensure!(
+        track_count.is_multiple_of(3),
+        InvalidCount {
             field: "TTK1 track count",
             count: track_count,
             rule: "is not a multiple of 3 (one triplet per target)",
-        })
-        .union();
-    }
+        }
+    );
     let target_count = track_count / 3;
     let main = TargetSet::read(chunk, target_count, 0x14, "main set")
         .context("read TTK1 main set header")
         .widen()?;
     let post_names_off = super::u32_at(chunk, 0x44, "TTK1 post names offset").widen()? as usize;
     let post_track_count = super::u16_at(chunk, 0x34, "TTK1 post track count").widen()? as usize;
-    if !post_track_count.is_multiple_of(3) {
-        return Err(InvalidCount {
+    eros::ensure!(
+        post_track_count.is_multiple_of(3),
+        InvalidCount {
             field: "TTK1 post track count",
             count: post_track_count,
             rule: "is not a multiple of 3",
-        })
-        .union();
-    }
+        }
+    );
     let post_target_count = post_track_count / 3;
     let post = if post_names_off != 0 || post_target_count != 0 {
         if post_names_off == 0 || post_target_count == 0 {
-            return Err(InconsistentPostSet {
+            eros::bail!(InconsistentPostSet {
                 names_offset: post_names_off,
                 track_count: post_track_count,
-            })
-            .union();
+            });
         }
         let set = TargetSet::read(chunk, post_target_count, 0x3C, "post set")
             .context("read TTK1 post set header")
             .widen()?;
         let names = read_name_table(chunk, post_names_off, "TTK1 post material names").widen()?;
-        if names.len() != post_target_count {
-            return Err(NameCountMismatch {
+        eros::ensure!(
+            names.len() == post_target_count,
+            NameCountMismatch {
                 what: "TTK1 post set",
                 rows: post_target_count,
                 names: names.len(),
-            })
-            .union();
-        }
+            }
+        );
         Some(BtkPostSet {
             targets: set.targets_with(names, chunk)?,
         })
@@ -89,14 +88,14 @@ pub fn parse(data: &[u8], _what: &str) -> eros::Result<BtkClip, AnimationParseEr
     };
 
     let names = read_name_table(chunk, main.names_off, "TTK1 material names").widen()?;
-    if names.len() != target_count {
-        return Err(NameCountMismatch {
+    eros::ensure!(
+        names.len() == target_count,
+        NameCountMismatch {
             what: "TTK1",
             rows: target_count,
             names: names.len(),
-        })
-        .union();
-    }
+        }
+    );
     Ok(BtkClip {
         duration_frames: super::u16_at(chunk, 0x0A, "TTK1 duration").widen()?,
         loop_attribute: super::u8_at(chunk, 0x08, "TTK1 loop attribute").widen()?,
@@ -205,14 +204,14 @@ impl TargetSet {
             for (i, c) in center.iter_mut().enumerate() {
                 let off = t * 12 + i * 4;
                 *c = f32::from_bits(super::u32_at(centers, off, "center component").widen()?);
-                if !c.is_finite() {
-                    return Err(NonFiniteValue {
+                eros::ensure!(
+                    c.is_finite(),
+                    NonFiniteValue {
                         what: what_t,
                         field: format!("center component {i}"),
                         value: *c,
-                    })
-                    .union();
-                }
+                    }
+                );
             }
             targets.push(BtkTarget {
                 material: target_name.clone(),

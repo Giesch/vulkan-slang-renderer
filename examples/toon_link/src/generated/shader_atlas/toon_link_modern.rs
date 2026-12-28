@@ -6,7 +6,6 @@ use std::ffi::CString;
 use std::io::Cursor;
 
 use ash::util::read_spv;
-#[allow(unused_imports)]
 use eros::IntoUnion as _;
 use facet::Facet;
 use serde::Serialize;

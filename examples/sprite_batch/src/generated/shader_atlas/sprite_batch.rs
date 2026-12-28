@@ -6,8 +6,6 @@ use std::ffi::CString;
 use std::io::Cursor;
 
 use ash::util::read_spv;
-#[allow(unused_imports)]
-use eros::IntoUnion as _;
 use serde::Serialize;
 
 pub use super::mltrs::Projection;
@@ -83,14 +81,14 @@ impl GPURead for Sprite {
     const GPU_SIZE: usize = 64;
 
     fn read_gpu(bytes: &[u8]) -> eros::Result<Self, GpuReadErrors> {
-        if bytes.len() != Self::GPU_SIZE {
-            return Err(GpuByteLengthMismatch {
+        eros::ensure!(
+            bytes.len() == Self::GPU_SIZE,
+            GpuByteLengthMismatch {
                 type_name: "Sprite",
                 expected: Self::GPU_SIZE,
                 actual: bytes.len(),
-            })
-            .union();
-        }
+            }
+        );
 
         Ok(Self {
             position: glam::Vec3::from_array(<[f32; 3] as GPURead>::read_gpu(&bytes[0..12])?),

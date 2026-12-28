@@ -7,8 +7,6 @@ info:
 
 //! shared types from slang module: ray_march_camera.slang
 
-#[allow(unused_imports)]
-use eros::IntoUnion as _;
 use serde::Serialize;
 
 use super::mltrs::Projection;
@@ -39,14 +37,14 @@ impl GPURead for RayMarchCamera {
     const GPU_SIZE: usize = 80;
 
     fn read_gpu(bytes: &[u8]) -> eros::Result<Self, GpuReadErrors> {
-        if bytes.len() != Self::GPU_SIZE {
-            return Err(GpuByteLengthMismatch {
+        eros::ensure!(
+            bytes.len() == Self::GPU_SIZE,
+            GpuByteLengthMismatch {
                 type_name: "RayMarchCamera",
                 expected: Self::GPU_SIZE,
                 actual: bytes.len(),
-            })
-            .union();
-        }
+            }
+        );
 
         Ok(Self {
             inverse_view_proj: GPURead::read_gpu(&bytes[0..64])?,

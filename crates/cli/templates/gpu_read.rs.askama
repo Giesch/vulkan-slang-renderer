@@ -20,14 +20,14 @@ impl GPURead for {{ def.type_name }} {
     const GPU_SIZE: usize = {{ def.expected_size.unwrap() }};
 
     fn read_gpu(bytes: &[u8]) -> eros::Result<Self, GpuReadErrors> {
-        if bytes.len() != Self::GPU_SIZE {
-            return Err(GpuByteLengthMismatch {
+        eros::ensure!(
+            bytes.len() == Self::GPU_SIZE,
+            GpuByteLengthMismatch {
                 type_name: "{{ def.type_name }}",
                 expected: Self::GPU_SIZE,
                 actual: bytes.len(),
-            })
-            .union();
-        }
+            }
+        );
 
         Ok(Self {
 {%- for field in def.read_fields() %}

@@ -11,8 +11,6 @@ use std::ffi::CString;
 use std::io::Cursor;
 
 use ash::util::read_spv;
-#[allow(unused_imports)]
-use eros::IntoUnion as _;
 use serde::Serialize;
 
 #[allow(unused_imports)]
@@ -80,14 +78,14 @@ impl GPURead for DrawInner {
     const GPU_SIZE: usize = 8;
 
     fn read_gpu(bytes: &[u8]) -> eros::Result<Self, GpuReadErrors> {
-        if bytes.len() != Self::GPU_SIZE {
-            return Err(GpuByteLengthMismatch {
+        eros::ensure!(
+            bytes.len() == Self::GPU_SIZE,
+            GpuByteLengthMismatch {
                 type_name: "DrawInner",
                 expected: Self::GPU_SIZE,
                 actual: bytes.len(),
-            })
-            .union();
-        }
+            }
+        );
 
         Ok(Self {
             v: GPURead::read_gpu(&bytes[0..8])?,
@@ -99,14 +97,14 @@ impl GPURead for Params {
     const GPU_SIZE: usize = 16;
 
     fn read_gpu(bytes: &[u8]) -> eros::Result<Self, GpuReadErrors> {
-        if bytes.len() != Self::GPU_SIZE {
-            return Err(GpuByteLengthMismatch {
+        eros::ensure!(
+            bytes.len() == Self::GPU_SIZE,
+            GpuByteLengthMismatch {
                 type_name: "Params",
                 expected: Self::GPU_SIZE,
                 actual: bytes.len(),
-            })
-            .union();
-        }
+            }
+        );
 
         Ok(Self {
             tint: GPURead::read_gpu(&bytes[0..16])?,

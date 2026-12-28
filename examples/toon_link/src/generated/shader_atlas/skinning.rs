@@ -2,8 +2,6 @@
 
 //! shared types from slang module: skinning.slang
 
-#[allow(unused_imports)]
-use eros::IntoUnion as _;
 use serde::Serialize;
 
 #[allow(unused_imports)]
@@ -63,14 +61,14 @@ impl GPURead for Vertex {
     const GPU_SIZE: usize = 48;
 
     fn read_gpu(bytes: &[u8]) -> eros::Result<Self, GpuReadErrors> {
-        if bytes.len() != Self::GPU_SIZE {
-            return Err(GpuByteLengthMismatch {
+        eros::ensure!(
+            bytes.len() == Self::GPU_SIZE,
+            GpuByteLengthMismatch {
                 type_name: "Vertex",
                 expected: Self::GPU_SIZE,
                 actual: bytes.len(),
-            })
-            .union();
-        }
+            }
+        );
 
         Ok(Self {
             position: glam::Vec3::from_array(<[f32; 3] as GPURead>::read_gpu(&bytes[0..12])?),
@@ -87,14 +85,14 @@ impl GPURead for VertexSkinning {
     const GPU_SIZE: usize = 32;
 
     fn read_gpu(bytes: &[u8]) -> eros::Result<Self, GpuReadErrors> {
-        if bytes.len() != Self::GPU_SIZE {
-            return Err(GpuByteLengthMismatch {
+        eros::ensure!(
+            bytes.len() == Self::GPU_SIZE,
+            GpuByteLengthMismatch {
                 type_name: "VertexSkinning",
                 expected: Self::GPU_SIZE,
                 actual: bytes.len(),
-            })
-            .union();
-        }
+            }
+        );
 
         Ok(Self {
             joints: GPURead::read_gpu(&bytes[0..16])?,
@@ -107,14 +105,14 @@ impl GPURead for SkinJoint {
     const GPU_SIZE: usize = 64;
 
     fn read_gpu(bytes: &[u8]) -> eros::Result<Self, GpuReadErrors> {
-        if bytes.len() != Self::GPU_SIZE {
-            return Err(GpuByteLengthMismatch {
+        eros::ensure!(
+            bytes.len() == Self::GPU_SIZE,
+            GpuByteLengthMismatch {
                 type_name: "SkinJoint",
                 expected: Self::GPU_SIZE,
                 actual: bytes.len(),
-            })
-            .union();
-        }
+            }
+        );
 
         Ok(Self {
             transform: GPURead::read_gpu(&bytes[0..64])?,

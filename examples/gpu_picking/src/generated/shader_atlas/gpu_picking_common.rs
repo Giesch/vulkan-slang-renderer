@@ -2,8 +2,6 @@
 
 //! shared types from slang module: gpu_picking_common.slang
 
-#[allow(unused_imports)]
-use eros::IntoUnion as _;
 use serde::Serialize;
 
 #[allow(unused_imports)]
@@ -34,14 +32,14 @@ impl GPURead for Cube {
     const GPU_SIZE: usize = 32;
 
     fn read_gpu(bytes: &[u8]) -> eros::Result<Self, GpuReadErrors> {
-        if bytes.len() != Self::GPU_SIZE {
-            return Err(GpuByteLengthMismatch {
+        eros::ensure!(
+            bytes.len() == Self::GPU_SIZE,
+            GpuByteLengthMismatch {
                 type_name: "Cube",
                 expected: Self::GPU_SIZE,
                 actual: bytes.len(),
-            })
-            .union();
-        }
+            }
+        );
 
         Ok(Self {
             position: glam::Vec3::from_array(<[f32; 3] as GPURead>::read_gpu(&bytes[0..12])?),

@@ -159,14 +159,14 @@ impl GraphNode for DynDrawNode {
     }
 
     fn plan(&self, frame_data: &Self::Frame, cx: &mut PlanCtx<'_>) -> eros::Result<(), PlanErrors> {
-        if frame_data.len() != self.gpu_size as usize {
-            return Err(UniformSizeMismatch {
+        eros::ensure!(
+            frame_data.len() == self.gpu_size as usize,
+            UniformSizeMismatch {
                 slot: self.uniform_index,
                 received: frame_data.len(),
                 expected: self.gpu_size,
-            })
-            .union();
-        }
+            }
+        );
         cx.stage_uniform_bytes(self.uniform_index, frame_data);
 
         let pipeline_index = self.pipeline_index;

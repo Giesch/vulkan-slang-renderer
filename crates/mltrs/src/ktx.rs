@@ -206,17 +206,16 @@ pub fn load_ktx2(file_path: &Path) -> eros::Result<KtxTexture, Ktx2Errors> {
         None => false,
         Some(ktx2::SupercompressionScheme::Zstandard) => true,
         Some(scheme) => {
-            return Err(UnsupportedKtx2Supercompression {
+            eros::bail!(UnsupportedKtx2Supercompression {
                 path: path(),
                 scheme,
-            })
-            .union();
+            });
         }
     };
 
     // None means VK_FORMAT_UNDEFINED, ie Basis Universal data needing transcode
     let Some(ktx_format) = header.format else {
-        return Err(Ktx2NeedsTranscoding { path: path() }).union();
+        eros::bail!(Ktx2NeedsTranscoding { path: path() });
     };
 
     let unsupported_shape = if header.pixel_height == 0 || header.pixel_depth != 0 {
@@ -240,21 +239,19 @@ pub fn load_ktx2(file_path: &Path) -> eros::Result<KtxTexture, Ktx2Errors> {
         None
     };
     if let Some(shape) = unsupported_shape {
-        return Err(UnsupportedKtx2Shape {
+        eros::bail!(UnsupportedKtx2Shape {
             path: path(),
             shape,
-        })
-        .union();
+        });
     }
 
     // KTX2 vkFormat values are Vulkan's own enum values by spec
     let format = vk::Format::from_raw(ktx_format.value() as i32);
     let Some(block) = format_block_info(format) else {
-        return Err(UnsupportedKtx2Format {
+        eros::bail!(UnsupportedKtx2Format {
             path: path(),
             format,
-        })
-        .union();
+        });
     };
 
     let extent = vk::Extent2D {
@@ -282,15 +279,15 @@ pub fn load_ktx2(file_path: &Path) -> eros::Result<KtxTexture, Ktx2Errors> {
             level.data.to_vec()
         };
 
-        if data.len() != expected_size {
-            return Err(Ktx2MipLevelSizeMismatch {
+        eros::ensure!(
+            data.len() == expected_size,
+            Ktx2MipLevelSizeMismatch {
                 path: path(),
                 level: i,
                 actual: data.len(),
                 expected: expected_size,
-            })
-            .union();
-        }
+            }
+        );
 
         mip_data.push(data);
     }

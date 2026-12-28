@@ -52,12 +52,11 @@ pub fn parse(data: &[u8], _what: &str) -> eros::Result<BckClip, AnimationParseEr
 
     // 42 joints -> 126 table entries; reject counts that cannot be triplets.
     if joint_count == 0 || joint_count > 512 {
-        return Err(InvalidCount {
+        eros::bail!(InvalidCount {
             field: "ANK1 joint count",
             count: joint_count,
             rule: "is outside the plausible range 1..=512",
-        })
-        .union();
+        });
     }
     let table_len = joint_count
         .checked_mul(3)
@@ -124,37 +123,27 @@ pub(crate) fn bas_metadata(data: &[u8]) -> eros::Result<BasMetadata, BasErrors> 
     }
 
     let off = sound_off as u64;
-    if off + 2 > data.len() as u64 {
-        return Err(super::out_of_bounds(
-            data,
-            sound_off as usize,
-            2,
-            "BAS entry count",
-        ))
-        .union();
-    }
+    eros::ensure!(
+        off + 2 <= data.len() as u64,
+        super::out_of_bounds(data, sound_off as usize, 2, "BAS entry count")
+    );
 
     let count = u16::from_be_bytes([data[sound_off as usize], data[sound_off as usize + 1]]) as u64;
     // count <= 0xFFFF, so 8 + count * 0x20 cannot overflow u64.
     let length = 8 + count * 0x20;
-    if off + length > data.len() as u64 {
-        return Err(super::out_of_bounds(
-            data,
-            sound_off as usize,
-            length as usize,
-            "BAS trailer",
-        ))
-        .union();
-    }
+    eros::ensure!(
+        off + length <= data.len() as u64,
+        super::out_of_bounds(data, sound_off as usize, length as usize, "BAS trailer")
+    );
     let declared_chunk_end =
         0x20u64 + u32::from_be_bytes([data[0x24], data[0x25], data[0x26], data[0x27]]) as u64;
-    if off < declared_chunk_end {
-        return Err(BasInsideChunk {
+    eros::ensure!(
+        off >= declared_chunk_end,
+        BasInsideChunk {
             offset: off,
             chunk_end: declared_chunk_end,
-        })
-        .union();
-    }
+        }
+    );
 
     Ok(BasMetadata {
         present: true,

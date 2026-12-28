@@ -1097,9 +1097,7 @@ impl Renderer {
         &mut self,
         byte_size: u64,
     ) -> eros::Result<UniformBufferHandle<UniformBytes>, (EmptyUniformBuffer, vk::Result)> {
-        if byte_size == 0 {
-            return Err(EmptyUniformBuffer).union();
-        }
+        eros::ensure!(byte_size != 0, EmptyUniformBuffer);
 
         self.create_uniform_buffer_sized(byte_size).widen()
     }
@@ -1196,9 +1194,7 @@ impl Renderer {
         data: &[T],
     ) -> eros::Result<SingletonBufferHandle<T>, SingletonBufferErrors> {
         let len = u32::try_from(data.len()).union()?;
-        if len == 0 {
-            return Err(EmptySingletonBuffer).union();
-        }
+        eros::ensure!(len != 0, EmptySingletonBuffer);
 
         let raw_storage_buffer = self.create_raw_storage_buffer::<T>(len).union()?;
         unsafe {
@@ -2846,7 +2842,7 @@ impl Renderer {
         prepare: impl FnOnce(&mut Gpu<'_>, Addr<T>) -> P,
     ) -> eros::Result<Vec<T>, ReadbackErrors> {
         if group_count.contains(&0) {
-            return Err(InvalidDispatchGroupCount::Zero { group_count }).union();
+            eros::bail!(InvalidDispatchGroupCount::Zero { group_count });
         }
 
         let limits = self
@@ -2858,11 +2854,10 @@ impl Renderer {
             .zip(limits)
             .any(|(count, limit)| count > limit)
         {
-            return Err(InvalidDispatchGroupCount::ExceedsLimits {
+            eros::bail!(InvalidDispatchGroupCount::ExceedsLimits {
                 group_count,
                 limits,
-            })
-            .union();
+            });
         }
 
         let raw = self
@@ -2876,7 +2871,7 @@ impl Renderer {
         )
         .union()?;
         if raw.mapped_mem.is_null() {
-            return Err(ReadbackBufferUnmapped).union();
+            eros::bail!(ReadbackBufferUnmapped);
         }
 
         let mapped = raw.mapped_mem.cast::<u8>();
@@ -5722,13 +5717,13 @@ impl VkCreate for shaders::json::ReflectedPipelineLayout {
         if let Some(heap_set) = self.bindless_heap_set {
             // slang places the heap immediately after the reflected sets, so
             // appending is enough and no empty placeholder layouts are needed.
-            if heap_set as usize != self.descriptor_set_layouts.len() {
-                return Err(BindlessHeapSetGap {
+            eros::ensure!(
+                heap_set as usize == self.descriptor_set_layouts.len(),
+                BindlessHeapSetGap {
                     heap_set,
                     reflected_sets: self.descriptor_set_layouts.len(),
-                })
-                .union();
-            }
+                }
+            );
         }
 
         let mut descriptor_set_layouts = Vec::with_capacity(self.descriptor_set_layouts.len());

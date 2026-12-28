@@ -2,8 +2,6 @@
 
 //! shared types from slang module: shared.slang
 
-#[allow(unused_imports)]
-use eros::IntoUnion as _;
 use serde::Serialize;
 
 #[allow(unused_imports)]
@@ -29,14 +27,14 @@ impl GPURead for Solution {
     const GPU_SIZE: usize = 4;
 
     fn read_gpu(bytes: &[u8]) -> eros::Result<Self, GpuReadErrors> {
-        if bytes.len() != Self::GPU_SIZE {
-            return Err(GpuByteLengthMismatch {
+        eros::ensure!(
+            bytes.len() == Self::GPU_SIZE,
+            GpuByteLengthMismatch {
                 type_name: "Solution",
                 expected: Self::GPU_SIZE,
                 actual: bytes.len(),
-            })
-            .union();
-        }
+            }
+        );
 
         Ok(Self {
             maximum_score: GPURead::read_gpu(&bytes[0..4])?,

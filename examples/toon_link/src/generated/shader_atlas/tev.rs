@@ -2,7 +2,6 @@
 
 //! shared types from slang module: tev.slang
 
-#[allow(unused_imports)]
 use eros::IntoUnion as _;
 use facet::Facet;
 use serde::Serialize;
@@ -249,14 +248,14 @@ impl GPURead for GXAlphaCompare {
     const GPU_SIZE: usize = 20;
 
     fn read_gpu(bytes: &[u8]) -> eros::Result<Self, GpuReadErrors> {
-        if bytes.len() != Self::GPU_SIZE {
-            return Err(GpuByteLengthMismatch {
+        eros::ensure!(
+            bytes.len() == Self::GPU_SIZE,
+            GpuByteLengthMismatch {
                 type_name: "GXAlphaCompare",
                 expected: Self::GPU_SIZE,
                 actual: bytes.len(),
-            })
-            .union();
-        }
+            }
+        );
 
         Ok(Self {
             comp0: GPURead::read_gpu(&bytes[0..4])?,
@@ -272,14 +271,14 @@ impl GPURead for TevParams {
     const GPU_SIZE: usize = 1264;
 
     fn read_gpu(bytes: &[u8]) -> eros::Result<Self, GpuReadErrors> {
-        if bytes.len() != Self::GPU_SIZE {
-            return Err(GpuByteLengthMismatch {
+        eros::ensure!(
+            bytes.len() == Self::GPU_SIZE,
+            GpuByteLengthMismatch {
                 type_name: "TevParams",
                 expected: Self::GPU_SIZE,
                 actual: bytes.len(),
-            })
-            .union();
-        }
+            }
+        );
 
         Ok(Self {
             stage_color_in: GPURead::read_gpu(&bytes[0..128])?,
@@ -306,14 +305,14 @@ impl GPURead for GXTevColorOverride {
     const GPU_SIZE: usize = 64;
 
     fn read_gpu(bytes: &[u8]) -> eros::Result<Self, GpuReadErrors> {
-        if bytes.len() != Self::GPU_SIZE {
-            return Err(GpuByteLengthMismatch {
+        eros::ensure!(
+            bytes.len() == Self::GPU_SIZE,
+            GpuByteLengthMismatch {
                 type_name: "GXTevColorOverride",
                 expected: Self::GPU_SIZE,
                 actual: bytes.len(),
-            })
-            .union();
-        }
+            }
+        );
 
         Ok(Self {
             actor_c0: GPURead::read_gpu(&bytes[0..16])?,
@@ -329,14 +328,14 @@ impl GPURead for GXLights {
     const GPU_SIZE: usize = 64;
 
     fn read_gpu(bytes: &[u8]) -> eros::Result<Self, GpuReadErrors> {
-        if bytes.len() != Self::GPU_SIZE {
-            return Err(GpuByteLengthMismatch {
+        eros::ensure!(
+            bytes.len() == Self::GPU_SIZE,
+            GpuByteLengthMismatch {
                 type_name: "GXLights",
                 expected: Self::GPU_SIZE,
                 actual: bytes.len(),
-            })
-            .union();
-        }
+            }
+        );
 
         Ok(Self {
             dir: GPURead::read_gpu(&bytes[0..32])?,

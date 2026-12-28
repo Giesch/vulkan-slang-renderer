@@ -7,7 +7,6 @@ info:
 
 //! shared types from slang module: shared_enum.slang
 
-#[allow(unused_imports)]
 use eros::IntoUnion as _;
 use facet::Facet;
 use serde::Serialize;

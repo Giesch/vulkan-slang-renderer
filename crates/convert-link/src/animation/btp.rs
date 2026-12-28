@@ -40,14 +40,14 @@ pub fn parse(data: &[u8], _what: &str) -> eros::Result<BtpClip, AnimationParseEr
     let remap = super::pool(chunk, remap_off, anim_count * 2, "remap table").widen()?;
 
     let names = super::tracks::read_name_table(chunk, names_off, "TPT1 material names").widen()?;
-    if names.len() != anim_count {
-        return Err(NameCountMismatch {
+    eros::ensure!(
+        names.len() == anim_count,
+        NameCountMismatch {
             what: "TPT1",
             rows: anim_count,
             names: names.len(),
-        })
-        .union();
-    }
+        }
+    );
 
     let mut targets = Vec::with_capacity(anim_count);
     for (i, material) in names.iter().enumerate() {
@@ -81,15 +81,15 @@ fn parse_row(
             what: "sample range".to_string(),
         })
         .union()?;
-    if end > value_count {
-        return Err(KeyDataOutOfPool {
+    eros::ensure!(
+        end <= value_count,
+        KeyDataOutOfPool {
             what: "samples".to_string(),
             start: index,
             end,
             pool_words: value_count,
-        })
-        .union();
-    }
+        }
+    );
     let mut texture_indices = Vec::with_capacity(count);
     for k in 0..count {
         texture_indices.push(super::u16_at(values, (index + k) * 2, "texture index").widen()?);

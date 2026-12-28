@@ -110,19 +110,19 @@ pub(super) fn validate_texture_levels(
     validate_texture_extent(|| texture.to_owned(), extent).union()?;
 
     if levels.is_empty() {
-        return Err(InvalidMipLevels::Empty).union();
+        eros::bail!(InvalidMipLevels::Empty);
     }
     // the zero-extent check above keeps ilog2 from panicking
     let max_levels = extent.width.max(extent.height).ilog2() + 1;
-    if levels.len() > max_levels as usize {
-        return Err(InvalidMipLevels::TooMany {
+    eros::ensure!(
+        levels.len() <= max_levels as usize,
+        InvalidMipLevels::TooMany {
             levels: levels.len(),
             max: max_levels,
             width: extent.width,
             height: extent.height,
-        })
-        .union();
-    }
+        }
+    );
 
     let block = format_block_info(format)
         .ok_or(UnsupportedTextureFormat { format })
@@ -131,15 +131,15 @@ pub(super) fn validate_texture_levels(
     for (i, level) in levels.iter().enumerate() {
         let expected = level_byte_len(block, mip_extent(extent, i));
         let bytes = level.len();
-        if bytes != expected {
-            return Err(InvalidMipLevels::ByteLength {
+        eros::ensure!(
+            bytes == expected,
+            InvalidMipLevels::ByteLength {
                 level: i,
                 bytes,
                 expected,
                 format,
-            })
-            .union();
-        }
+            }
+        );
     }
 
     Ok(block)

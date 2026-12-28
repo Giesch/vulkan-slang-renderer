@@ -1659,22 +1659,20 @@ fn graph_split_def(
 
         let name = format!("{params_type}{suffix}");
         if !names.insert(name.clone()) {
-            return Err(GraphSplitNameCollision {
+            eros::bail!(GraphSplitNameCollision {
                 params_type: params_type.clone(),
                 generated_name: name,
-            })
-            .union();
+            });
         }
     }
 
     for field in &data_fields {
         if nests_graph_resource(&field.field_type, resource_bearing) {
-            return Err(NestedGraphResource {
+            eros::bail!(NestedGraphResource {
                 params_type: params_type.clone(),
                 field_name: field.field_name.clone(),
                 field_type: field.field_type.to_string(),
-            })
-            .union();
+            });
         }
     }
 

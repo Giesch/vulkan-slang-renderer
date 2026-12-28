@@ -201,18 +201,16 @@ pub fn prepare_reflected_shader_with_optimization(
     }
 
     let Some(vertex_shader) = vertex_shader else {
-        return Err(MissingEntryPoint {
+        eros::bail!(MissingEntryPoint {
             stage: ShaderStage::Vertex,
             source_file_name: source_file_name.to_string(),
-        })
-        .union();
+        });
     };
     let Some(fragment_shader) = fragment_shader else {
-        return Err(MissingEntryPoint {
+        eros::bail!(MissingEntryPoint {
             stage: ShaderStage::Fragment,
             source_file_name: source_file_name.to_string(),
-        })
-        .union();
+        });
     };
 
     let linked_program = link_program(&session, &components).union()?;
@@ -308,25 +306,24 @@ pub fn prepare_reflected_compute_shader_with_optimization(
         )
         .widen()?;
 
-        if compiled_shader.stage != ShaderStage::Compute {
-            return Err(UnexpectedEntryPointStage {
+        eros::ensure!(
+            compiled_shader.stage == ShaderStage::Compute,
+            UnexpectedEntryPointStage {
                 expected: ShaderStage::Compute,
                 found: format!("{:?}", compiled_shader.stage),
                 source_file_name: source_file_name.to_string(),
-            })
-            .union();
-        }
+            }
+        );
         compute_shader = Some(compiled_shader);
 
         components.push(entry_point.clone().into());
     }
 
     let Some(compute_shader) = compute_shader else {
-        return Err(MissingEntryPoint {
+        eros::bail!(MissingEntryPoint {
             stage: ShaderStage::Compute,
             source_file_name: source_file_name.to_string(),
-        })
-        .union();
+        });
     };
 
     let linked_program = link_program(&session, &components).union()?;
@@ -482,12 +479,11 @@ fn compile_shader(
     let entry_point_name = CString::new(reflection_entry_point.name().unwrap()).union()?;
 
     let Some(stage) = ShaderStage::from_slang(slang_stage) else {
-        return Err(UnsupportedShaderStage {
+        eros::bail!(UnsupportedShaderStage {
             stage: format!("{slang_stage:?}"),
             entry_point_name: entry_point_name.to_string_lossy().into_owned(),
             source_file_name: source_file_name.to_string(),
-        })
-        .union();
+        });
     };
 
     let shader_bytecode: slang::Blob = linked_program
