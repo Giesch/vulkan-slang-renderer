@@ -184,24 +184,23 @@ pub fn write_precompiled_roc_shaders(config: RocConfig) -> eros::Result<(), Writ
     let roc = normalize(&config.roc_source_dir).union()?;
     let compiled = normalize(&config.compiled_shaders_dir).union()?;
     for output in [&roc, &compiled] {
-        let invalid = if root.starts_with(output) {
-            Some(InvalidProjectLayout::OutputContainsProjectRoot {
+        if root.starts_with(output) {
+            eros::bail!(InvalidProjectLayout::OutputContainsProjectRoot {
                 output: output.clone(),
-            })
-        } else if overlap(output, &source) {
-            Some(InvalidProjectLayout::OutputOverlapsSource {
+            });
+        }
+
+        if overlap(output, &source) {
+            eros::bail!(InvalidProjectLayout::OutputOverlapsSource {
                 output: output.clone(),
                 source_dir: source.clone(),
-            })
-        } else if output.exists() && !output.is_dir() {
-            Some(InvalidProjectLayout::OutputNotADirectory {
+            });
+        }
+
+        if output.exists() && !output.is_dir() {
+            eros::bail!(InvalidProjectLayout::OutputNotADirectory {
                 output: output.clone(),
-            })
-        } else {
-            None
-        };
-        if let Some(invalid) = invalid {
-            eros::bail!(invalid);
+            });
         }
     }
 
