@@ -44,6 +44,7 @@ Each entry states what's wrong, why it's tolerable today, and what "done" means.
 - **23.** [Profile zeroed-holes packing vs. step-by-step `AssemblyProgram` splicing for split uniform/push blocks](#23-profile-zeroed-holes-packing-vs-step-by-step-assemblyprogram-splicing-for-split-uniformpush-blocks) — **open, deferred**: `AssemblyProgram` is not yet wired into frame execution or exercised by a multi-draw Roc scene
 - **24.** [Runtime flag for dev-time bounds and resource validation in prebuilt hosts](#24-runtime-flag-for-dev-time-bounds-and-resource-validation-in-prebuilt-hosts) — **open, scope changed**: the index bounds scan is selected by `cfg!(debug_assertions)`, while the `RenderGraphValidate.roc` fallback does not exist today
 - **25.** [`GPURead::read_gpu` implementations each hand-roll their deserialization](#25-gpureadread_gpu-implementations-each-hand-roll-their-deserialization) — **open**: runtime codecs and generated decoders duplicate length checks, report inconsistent type names in errors, and omit error locations
+- **26.** [`transition_image_layout` takes arbitrary layout pairs and panics on unsupported ones](#26-transition_image_layout-takes-arbitrary-layout-pairs-and-panics-on-unsupported-ones) — **open**: replace the two layout parameters with an enum of the four supported transitions so unsupported transitions fail to compile
 
 ## 1. Vulkan objects leak when an init function fails partway
 
@@ -1348,3 +1349,38 @@ error-construction path, with no copy in the template. Type names in errors are
 consistent across scalars, vectors, matrices, enums, and structs. A bad tag in a
 nested struct or array reports where it was found, covered by a test. Existing
 readback tests pass, and `just sweep readback` passes on a Vulkan device.
+
+## 26. `transition_image_layout` takes arbitrary layout pairs and panics on unsupported ones
+
+**The problem.** `transition_image_layout` in
+[`renderer.rs`](../crates/renderer/src/renderer.rs) takes `old_layout` and
+`new_layout` as separate `vk::ImageLayout` parameters, but its `match` supports
+only four pairs. Any other pair compiles and hits `unreachable!` at runtime. The
+panic message names both layouts, but the reported location is inside
+`transition_image_layout`, so finding the caller needs `RUST_BACKTRACE=1`.
+Before PR #45, an unsupported pair returned an error instead.
+
+**Why it's tolerable today.** All four callers are in `renderer.rs` and pass
+hardcoded, supported layouts, so only a programming mistake can reach the panic.
+
+**Fix.** Replace the two layout parameters with a private enum that has one
+variant per supported transition:
+
+```rust
+#[derive(Clone, Copy)]
+enum LayoutTransition {
+    UndefinedToTransferDst,
+    TransferDstToShaderRead,
+    UndefinedToGeneral,
+    UndefinedToDepthStencil,
+}
+```
+
+An exhaustive `match` on `LayoutTransition` supplies the old and new layouts,
+stage masks, and access masks. Keep the depth/stencil aspect mask handling,
+which depends on the image format.
+
+**Done means.** The catch-all arm and its `unreachable!` are gone. A new
+`LayoutTransition` variant does not compile until its barrier settings are
+filled in. The barriers recorded for the four existing transitions are
+unchanged, and `just sweep` passes.
