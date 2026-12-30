@@ -1,8 +1,9 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::fmt;
 use std::path::{Path, PathBuf};
 
-use anyhow::Context;
 use askama::Template;
+use eros::{Context, IntoUnion, ReshapeUnion, context};
 use heck::{ToSnakeCase, ToUpperCamelCase};
 
 use mltrs_slang_reflection::json::*;
@@ -11,9 +12,106 @@ use mltrs_slang_reflection::{
     prepare_reflected_compute_shader_with_optimization, prepare_reflected_shader_with_optimization,
 };
 
+use crate::error::{IoResultExt, PathIoError, ShaderReflectionFailed};
+use crate::util::relative_path;
 pub use mltrs_slang_reflection::OptimizationLevel;
 
-use crate::util::relative_path;
+/// A generated render-graph split type (`<Params>Input` / `Bindings` / `Data`)
+/// would shadow another type in the same module.
+#[derive(Debug, thiserror::Error)]
+#[error(
+    "render-graph split of '{params_type}': generated type '{generated_name}' collides with another type"
+)]
+pub struct GraphSplitNameCollision {
+    pub params_type: String,
+    pub generated_name: String,
+}
+
+/// A params or push struct field holds resource fields through a nested struct
+/// or array, which the render-graph split cannot bind.
+#[derive(Debug, thiserror::Error)]
+#[error(
+    "render-graph split of '{params_type}': field '{field_name}' nests resource fields through \
+     '{field_type}'; flatten them into the parameter block"
+)]
+pub struct NestedGraphResource {
+    pub params_type: String,
+    pub field_name: String,
+    pub field_type: String,
+}
+
+/// Whether a generated type definition is a struct or an enum.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DefinitionKind {
+    Struct,
+    Enum,
+}
+
+impl fmt::Display for DefinitionKind {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(match self {
+            Self::Struct => "a struct",
+            Self::Enum => "an enum",
+        })
+    }
+}
+
+/// One generated type name has two definitions that a single module can see:
+/// in two modules, or as both a struct and an enum.
+#[derive(Debug, thiserror::Error)]
+#[error(
+    "generated type name '{type_name}' is defined as {first_kind} in module '{first_module}' \
+    and as {second_kind} in module '{second_module}'"
+)]
+pub struct GeneratedTypeNameCollision {
+    pub type_name: String,
+    pub first_kind: DefinitionKind,
+    pub first_module: String,
+    pub second_kind: DefinitionKind,
+    pub second_module: String,
+}
+
+/// A generated module references a type that no visible module defines.
+#[derive(Debug, thiserror::Error)]
+#[error(
+    "module '{module_name}' references generated type '{type_name}', which is \
+    not defined locally or in any shared module"
+)]
+pub struct UndefinedGeneratedType {
+    pub module_name: String,
+    pub type_name: String,
+}
+
+/// Failures generating the render-graph split of a params or push struct.
+pub type GraphSplitErrors = (GraphSplitNameCollision, NestedGraphResource, askama::Error);
+
+/// Failures resolving the shared-module imports of one shader's module.
+type ShaderImportErrors = (GeneratedTypeNameCollision, UndefinedGeneratedType);
+
+/// Failures rendering one shader's module: [`ShaderImportErrors`] and
+/// [`GraphSplitErrors`].
+type RenderShaderErrors = (
+    GeneratedTypeNameCollision,
+    UndefinedGeneratedType,
+    GraphSplitNameCollision,
+    NestedGraphResource,
+    askama::Error,
+);
+
+/// Failures of [`write_precompiled_shaders`]: compiling and reflecting a
+/// shader or the shared modules ([`ShaderReflectionFailed`], which wraps the
+/// slang-reflection error), writing reflection JSON, filesystem access,
+/// resolving imports between generated modules, and [`GraphSplitErrors`].
+pub type WriteShadersErrors = (
+    ShaderReflectionFailed,
+    serde_json::Error,
+    PathIoError,
+    GeneratedTypeNameCollision,
+    UndefinedGeneratedType,
+    GraphSplitNameCollision,
+    NestedGraphResource,
+    askama::Error,
+);
 
 mod generated_type;
 
@@ -52,8 +150,9 @@ const COMPUTE_SHADER_FILE_SUFFIX: &str = ".compute.slang";
 /// this order reaches the generated `shader_atlas.rs` (module list, `ShaderAtlas`
 /// fields, `init()` body). Sorting keeps generated output a pure function of the
 /// source tree so a snapshot diff always means a real change.
-fn collect_slang_file_names(dir: &Path, suffix: &str) -> anyhow::Result<Vec<String>> {
-    let mut file_names: Vec<String> = std::fs::read_dir(dir)?
+fn collect_slang_file_names(dir: &Path, suffix: &str) -> Result<Vec<String>, PathIoError> {
+    let mut file_names: Vec<String> = std::fs::read_dir(dir)
+        .at_path("read shader source directory", dir)?
         .filter_map(|entry_res| entry_res.ok())
         .map(|dir_entry| dir_entry.path())
         .filter_map(|path| {
@@ -67,13 +166,18 @@ fn collect_slang_file_names(dir: &Path, suffix: &str) -> anyhow::Result<Vec<Stri
     Ok(file_names)
 }
 
-pub fn write_precompiled_shaders(config: Config) -> anyhow::Result<()> {
+#[context(
+    "Compile shaders in {} into {}",
+    config.shaders_source_dir.display(),
+    config.compiled_shaders_dir.display()
+)]
+pub fn write_precompiled_shaders(config: &Config) -> eros::Result<(), WriteShadersErrors> {
     let slang_file_names =
-        collect_slang_file_names(&config.shaders_source_dir, SHADER_FILE_SUFFIX)?;
+        collect_slang_file_names(&config.shaders_source_dir, SHADER_FILE_SUFFIX).union()?;
     let compute_slang_file_names =
-        collect_slang_file_names(&config.shaders_source_dir, COMPUTE_SHADER_FILE_SUFFIX)?;
+        collect_slang_file_names(&config.shaders_source_dir, COMPUTE_SHADER_FILE_SUFFIX).union()?;
 
-    let type_to_module = reflect_slang_module_types(&config.shaders_source_dir);
+    let type_to_module = reflect_slang_module_types(&config.shaders_source_dir).widen()?;
 
     let search_path = config.shaders_source_dir.to_str().unwrap();
 
@@ -90,11 +194,12 @@ pub fn write_precompiled_shaders(config: Config) -> anyhow::Result<()> {
             slang_file_name,
             search_path,
             config.optimization,
-        )?;
+        )
+        .classify(ShaderReflectionFailed::of(slang_file_name))?;
 
         let source_file_name = &reflection_json.source_file_name;
 
-        let reflection_json_str = serde_json::to_string_pretty(&reflection_json)?;
+        let reflection_json_str = serde_json::to_string_pretty(&reflection_json).union()?;
         compiled_files.push((
             source_file_name.replace(SHADER_FILE_SUFFIX, ".json"),
             reflection_json_str.into_bytes(),
@@ -124,11 +229,12 @@ pub fn write_precompiled_shaders(config: Config) -> anyhow::Result<()> {
             slang_file_name,
             search_path,
             config.optimization,
-        )?;
+        )
+        .classify(ShaderReflectionFailed::of(slang_file_name))?;
 
         let source_file_name = &reflection_json.source_file_name;
 
-        let reflection_json_str = serde_json::to_string_pretty(&reflection_json)?;
+        let reflection_json_str = serde_json::to_string_pretty(&reflection_json).union()?;
         compiled_files.push((
             source_file_name.replace(COMPUTE_SHADER_FILE_SUFFIX, ".comp.json"),
             reflection_json_str.into_bytes(),
@@ -146,12 +252,20 @@ pub fn write_precompiled_shaders(config: Config) -> anyhow::Result<()> {
         }
     }
 
-    if config.compiled_shaders_dir.exists() {
-        std::fs::remove_dir_all(&config.compiled_shaders_dir)?;
+    let compiled_dir = &config.compiled_shaders_dir;
+    if compiled_dir.exists() {
+        std::fs::remove_dir_all(compiled_dir)
+            .at_path("clear compiled shader directory", compiled_dir)
+            .union()?;
     }
-    std::fs::create_dir_all(&config.compiled_shaders_dir)?;
+    std::fs::create_dir_all(compiled_dir)
+        .at_path("create compiled shader directory", compiled_dir)
+        .union()?;
     for (file_name, bytes) in compiled_files {
-        std::fs::write(config.compiled_shaders_dir.join(file_name), bytes)?;
+        let path = compiled_dir.join(file_name);
+        std::fs::write(&path, bytes)
+            .at_path("write compiled shader file", &path)
+            .union()?;
     }
 
     if config.generate_rust_source {
@@ -168,7 +282,7 @@ pub fn write_precompiled_shaders(config: Config) -> anyhow::Result<()> {
             .collect();
 
         let shared_modules = collect_shared_modules(&all_shader_defs);
-        let shared_index = TypeOwnerIndex::shared(&shared_modules)?;
+        let shared_index = TypeOwnerIndex::shared(&shared_modules).union()?;
 
         let shader_contexts: Vec<_> = graphics_data
             .iter()
@@ -190,6 +304,7 @@ pub fn write_precompiled_shaders(config: Config) -> anyhow::Result<()> {
 
         for (module_name, module) in &shared_modules {
             let cross_imports = cross_module_imports(module_name, module, &shared_index)
+                .union()
                 .with_context(|| format!("{module_name}.slang"))?;
             let mut visible_names = graph_type_names(module);
             visible_names.extend(
@@ -213,7 +328,8 @@ pub fn write_precompiled_shaders(config: Config) -> anyhow::Result<()> {
                         &resource_bearing_types(&defs.struct_defs),
                         &mut visible_names,
                     )
-                    .with_context(|| format!("{module_name}.slang (used by {source})"))?;
+                    .with_context(|| format!("{module_name}.slang (used by {source})"))
+                    .widen()?;
                     splits.extend(split);
                 }
             }
@@ -237,12 +353,14 @@ pub fn write_precompiled_shaders(config: Config) -> anyhow::Result<()> {
         }
 
         for data in &graphics_data {
-            let file = render_graphics_shader_file(data, &shared_index, &config.import_root)?;
+            let file =
+                render_graphics_shader_file(data, &shared_index, &config.import_root).widen()?;
             generated_source_files.push(file);
         }
 
         for data in &compute_data {
-            let file = render_compute_shader_file(data, &shared_index, &config.import_root)?;
+            let file =
+                render_compute_shader_file(data, &shared_index, &config.import_root).widen()?;
             generated_source_files.push(file);
         }
 
@@ -259,11 +377,13 @@ pub fn write_precompiled_shaders(config: Config) -> anyhow::Result<()> {
             .rust_source_dir
             .join(relative_path(["generated", "shader_atlas"]));
         if shader_atlas_dir.exists() {
-            std::fs::remove_dir_all(&shader_atlas_dir)?;
+            std::fs::remove_dir_all(&shader_atlas_dir)
+                .at_path("clear generated Rust directory", &shader_atlas_dir)
+                .union()?;
         }
 
         for source_file in &generated_source_files {
-            write_generated_file(&config, source_file)?;
+            write_generated_file(config, source_file).union()?;
         }
     }
 
@@ -438,11 +558,12 @@ fn collect_graphics_shader_data(
 }
 
 /// Render a graphics shader file, filtering out shared types and adding imports
+#[context("Render Rust bindings for {}", data.source_file_name)]
 fn render_graphics_shader_file(
     data: &GraphicsShaderData,
     shared_index: &TypeOwnerIndex,
     import_root: &str,
-) -> anyhow::Result<GeneratedFile> {
+) -> eros::Result<GeneratedFile, RenderShaderErrors> {
     let shared_module_imports = shared_imports_for_shader(
         &data.shader_name,
         &data.defs,
@@ -450,7 +571,7 @@ fn render_graphics_shader_file(
         data.shader_impl.push_constant_type_name.as_ref(),
         shared_index,
     )
-    .with_context(|| data.source_file_name.clone())?;
+    .widen()?;
 
     // Filter out shared types — they're in their own module files
     let local = local_type_defs(&data.defs);
@@ -466,7 +587,7 @@ fn render_graphics_shader_file(
         &resource_bearing_types(&data.defs.struct_defs),
         &mut graph_type_names(&data.defs),
     )
-    .with_context(|| data.source_file_name.clone())?;
+    .widen()?;
 
     let content = ShaderAtlasEntryModule {
         import_root: import_root.to_string(),
@@ -745,11 +866,12 @@ fn collect_compute_shader_data(
 }
 
 /// Render a compute shader file, filtering out shared types and adding imports
+#[context("Render Rust bindings for {}", data.source_file_name)]
 fn render_compute_shader_file(
     data: &ComputeShaderData,
     shared_index: &TypeOwnerIndex,
     import_root: &str,
-) -> anyhow::Result<GeneratedFile> {
+) -> eros::Result<GeneratedFile, RenderShaderErrors> {
     let module_name = compute_module_name(&data.shader_name);
     let shared_module_imports = shared_imports_for_shader(
         &module_name,
@@ -758,7 +880,7 @@ fn render_compute_shader_file(
         data.shader_impl.push_constant_type_name.as_ref(),
         shared_index,
     )
-    .with_context(|| data.source_file_name.clone())?;
+    .widen()?;
 
     let local = local_type_defs(&data.defs);
 
@@ -773,7 +895,7 @@ fn render_compute_shader_file(
         &resource_bearing_types(&data.defs.struct_defs),
         &mut graph_type_names(&data.defs),
     )
-    .with_context(|| data.source_file_name.clone())?;
+    .widen()?;
 
     let content = ShaderComputeEntryModule {
         import_root: import_root.to_string(),
@@ -1503,7 +1625,7 @@ fn graph_split_def(
     def: &GeneratedStructDefinition,
     resource_bearing: &BTreeSet<String>,
     names: &mut BTreeSet<String>,
-) -> anyhow::Result<GraphSplitDef> {
+) -> eros::Result<GraphSplitDef, GraphSplitErrors> {
     let params_type = &def.type_name;
 
     let mut data_fields: Vec<&GeneratedStructFieldDefinition> = vec![];
@@ -1536,20 +1658,22 @@ fn graph_split_def(
         }
 
         let name = format!("{params_type}{suffix}");
-        anyhow::ensure!(
-            names.insert(name.clone()),
-            "render-graph split of '{params_type}': generated type '{name}' collides with another type",
-        );
+        if !names.insert(name.clone()) {
+            eros::bail!(GraphSplitNameCollision {
+                params_type: params_type.clone(),
+                generated_name: name,
+            });
+        }
     }
 
     for field in &data_fields {
-        anyhow::ensure!(
-            !nests_graph_resource(&field.field_type, resource_bearing),
-            "render-graph split of '{params_type}': field '{}' nests resource \
-            fields through '{}'; flatten them into the parameter block",
-            field.field_name,
-            field.field_type,
-        );
+        if nests_graph_resource(&field.field_type, resource_bearing) {
+            eros::bail!(NestedGraphResource {
+                params_type: params_type.clone(),
+                field_name: field.field_name.clone(),
+                field_type: field.field_type.to_string(),
+            });
+        }
     }
 
     let source = GraphSplitTemplate {
@@ -1558,7 +1682,8 @@ fn graph_split_def(
         binding_fields,
         assemble_fields,
     }
-    .render()?;
+    .render()
+    .union()?;
 
     Ok(GraphSplitDef { source })
 }
@@ -1569,7 +1694,7 @@ fn graph_split_defs(
     params_types: &BTreeSet<String>,
     resource_bearing: &BTreeSet<String>,
     names: &mut BTreeSet<String>,
-) -> anyhow::Result<Vec<GraphSplitDef>> {
+) -> eros::Result<Vec<GraphSplitDef>, GraphSplitErrors> {
     let mut splits = vec![];
     for def in struct_defs
         .iter()
@@ -1631,11 +1756,13 @@ struct GeneratedFile {
     content: String,
 }
 
-fn write_generated_file(config: &Config, source_file: &GeneratedFile) -> anyhow::Result<()> {
+fn write_generated_file(config: &Config, source_file: &GeneratedFile) -> Result<(), PathIoError> {
     let absolute_path = config.rust_source_dir.join(&source_file.relative_path);
 
-    std::fs::create_dir_all(absolute_path.parent().unwrap())?;
-    std::fs::write(&absolute_path, &source_file.content)?;
+    let parent = absolute_path.parent().unwrap();
+    std::fs::create_dir_all(parent).at_path("create generated Rust directory", parent)?;
+    std::fs::write(&absolute_path, &source_file.content)
+        .at_path("write generated Rust file", &absolute_path)?;
 
     Ok(())
 }
@@ -1804,15 +1931,20 @@ impl Alignment {
 /// Reflects all `.slang` files in the source directory that are NOT shader files
 /// (i.e., shared/utility modules), extracting `struct` declarations via the Slang reflection API.
 /// Returns a map of `type_name → module_name`.
-fn reflect_slang_module_types(shaders_source_dir: &Path) -> HashMap<String, String> {
+fn reflect_slang_module_types(
+    shaders_source_dir: &Path,
+) -> eros::Result<HashMap<String, String>, (PathIoError, ShaderReflectionFailed)> {
     // (slang load name, rust module name); these differ for modules in a
     // subdirectory, whose types all collapse into one rust module named
     // after the directory (eg. util/math.slang → "util/math" / "util").
     let mut modules: Vec<(String, String)> = Vec::new();
     let mut subdirs = Vec::new();
 
-    for entry in std::fs::read_dir(shaders_source_dir).unwrap() {
-        let entry = entry.unwrap();
+    let entries = std::fs::read_dir(shaders_source_dir)
+        .and_then(Iterator::collect::<std::io::Result<Vec<_>>>)
+        .at_path("read shader source directory", shaders_source_dir)
+        .union()?;
+    for entry in entries {
         let path = entry.path();
         let file_name = path.file_name().unwrap().to_str().unwrap();
 
@@ -1837,8 +1969,12 @@ fn reflect_slang_module_types(shaders_source_dir: &Path) -> HashMap<String, Stri
     // to util/) is reflected like any other; its types collapse into the
     // same rust module as the subdirectory's.
     for subdir in &subdirs {
-        for entry in std::fs::read_dir(shaders_source_dir.join(subdir)).unwrap() {
-            let entry = entry.unwrap();
+        let subdir_path = shaders_source_dir.join(subdir);
+        let entries = std::fs::read_dir(&subdir_path)
+            .and_then(Iterator::collect::<std::io::Result<Vec<_>>>)
+            .at_path("read shader module directory", &subdir_path)
+            .union()?;
+        for entry in entries {
             let path = entry.path();
             let file_name = path.file_name().unwrap().to_str().unwrap();
 
@@ -1859,7 +1995,7 @@ fn reflect_slang_module_types(shaders_source_dir: &Path) -> HashMap<String, Stri
         .map(|(load, rust)| (load.as_str(), rust.as_str()))
         .collect();
     mltrs_slang_reflection::reflect_shared_module_types(&module_refs, search_path)
-        .unwrap_or_else(|e| panic!("failed to reflect shared modules: {e}"))
+        .classify(ShaderReflectionFailed::of("shared slang modules"))
 }
 
 /// Only types with a supported, wholly data-only representation get a decoder.
@@ -2059,28 +2195,15 @@ struct TypeOwner {
     kind: DefinitionKind,
 }
 
-#[derive(Debug, Clone, Copy)]
-enum DefinitionKind {
-    Struct,
-    Enum,
-}
-
-impl DefinitionKind {
-    fn label(self) -> &'static str {
-        match self {
-            Self::Struct => "a struct",
-            Self::Enum => "an enum",
-        }
-    }
-}
-
 impl TypeOwnerIndex {
     /// Indexes definitions hoisted into shared modules. Rejects a type name
     /// owned by two shared modules or used for both a struct and an enum.
     /// (`reflect_slang_module_types` keys its `type_name -> module_name` map by
     /// bare name, so duplicate shared declarations that already collided there
     /// cannot be detected here.)
-    fn shared(shared_modules: &BTreeMap<String, GeneratedTypeDefs>) -> anyhow::Result<Self> {
+    fn shared(
+        shared_modules: &BTreeMap<String, GeneratedTypeDefs>,
+    ) -> Result<Self, GeneratedTypeNameCollision> {
         let mut index = Self::default();
         for (module_name, module) in shared_modules {
             index.insert_defs(module_name, module)?;
@@ -2092,14 +2215,22 @@ impl TypeOwnerIndex {
     /// Returns a copy of this index extended with `defs`'s local definitions
     /// (those not hoisted into shared modules), owned by `module_name`.
     /// Rejects any name that collides with a shared definition.
-    fn with_local_defs(&self, module_name: &str, defs: &GeneratedTypeDefs) -> anyhow::Result<Self> {
+    fn with_local_defs(
+        &self,
+        module_name: &str,
+        defs: &GeneratedTypeDefs,
+    ) -> Result<Self, GeneratedTypeNameCollision> {
         let mut index = self.clone();
         index.insert_defs(module_name, &local_type_defs(defs))?;
 
         Ok(index)
     }
 
-    fn insert_defs(&mut self, module_name: &str, defs: &GeneratedTypeDefs) -> anyhow::Result<()> {
+    fn insert_defs(
+        &mut self,
+        module_name: &str,
+        defs: &GeneratedTypeDefs,
+    ) -> Result<(), GeneratedTypeNameCollision> {
         let struct_names = defs
             .struct_defs
             .iter()
@@ -2114,13 +2245,13 @@ impl TypeOwnerIndex {
                 kind,
             };
             if let Some(existing) = self.owners.insert(TypeId::new(type_name.clone()), owner) {
-                anyhow::bail!(
-                    "generated type name '{type_name}' is defined as {} in module '{}' \
-                    and as {} in module '{module_name}'",
-                    existing.kind.label(),
-                    existing.module_name,
-                    kind.label(),
-                );
+                return Err(GeneratedTypeNameCollision {
+                    type_name: type_name.clone(),
+                    first_kind: existing.kind,
+                    first_module: existing.module_name,
+                    second_kind: kind,
+                    second_module: module_name.to_owned(),
+                });
             }
         }
 
@@ -2133,14 +2264,14 @@ impl TypeOwnerIndex {
         &self,
         module_name: &str,
         roots: impl IntoIterator<Item = &'a TypeId>,
-    ) -> anyhow::Result<Vec<SharedModuleImport>> {
+    ) -> Result<Vec<SharedModuleImport>, UndefinedGeneratedType> {
         let mut imports: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
         for root in roots {
             let Some(owner) = self.owners.get(root) else {
-                anyhow::bail!(
-                    "module '{module_name}' references generated type '{root}', which is \
-                    not defined locally or in any shared module"
-                );
+                return Err(UndefinedGeneratedType {
+                    module_name: module_name.to_owned(),
+                    type_name: root.to_string(),
+                });
             };
 
             let same_module = owner.module_name == module_name;
@@ -2185,8 +2316,8 @@ fn shared_imports_for_shader(
     required_resources: &[RequiredResource],
     push_constant_type: Option<&TypeId>,
     shared_index: &TypeOwnerIndex,
-) -> anyhow::Result<Vec<SharedModuleImport>> {
-    let local_index = shared_index.with_local_defs(module_name, defs)?;
+) -> eros::Result<Vec<SharedModuleImport>, ShaderImportErrors> {
+    let local_index = shared_index.with_local_defs(module_name, defs).union()?;
     let local = local_type_defs(defs);
     let uniform_buffer_elements = required_resources
         .iter()
@@ -2198,7 +2329,7 @@ fn shared_imports_for_shader(
         .chain(uniform_buffer_elements)
         .chain(push_constant_type);
 
-    local_index.imports_for(module_name, roots)
+    local_index.imports_for(module_name, roots).union()
 }
 
 /// Determine cross-module imports for a shared module.
@@ -2208,7 +2339,7 @@ fn cross_module_imports(
     module_name: &str,
     module: &GeneratedTypeDefs,
     shared_index: &TypeOwnerIndex,
-) -> anyhow::Result<Vec<SharedModuleImport>> {
+) -> Result<Vec<SharedModuleImport>, UndefinedGeneratedType> {
     shared_index.imports_for(module_name, field_dependencies(&module.struct_defs))
 }
 
@@ -2267,7 +2398,7 @@ mod tests {
             optimization: OptimizationLevel::High,
         };
 
-        write_precompiled_shaders(config).unwrap();
+        write_precompiled_shaders(&config).unwrap();
 
         insta::glob!(&tmp_dir_path, "**/*.{rs,json}", |tmp_path| {
             let relative_path = tmp_path.strip_prefix(&tmp_dir_path).unwrap();
@@ -2349,7 +2480,7 @@ mod tests {
         module_name: &str,
         local: Vec<GeneratedStructDefinition>,
         shared_index: &TypeOwnerIndex,
-    ) -> anyhow::Result<Vec<String>> {
+    ) -> eros::Result<Vec<String>, ShaderImportErrors> {
         let defs = GeneratedTypeDefs {
             struct_defs: local,
             enum_defs: vec![],
@@ -2517,8 +2648,10 @@ mod tests {
         ]);
 
         let error = TypeOwnerIndex::shared(&modules).unwrap_err();
+        assert_eq!(error.first_kind, DefinitionKind::Struct);
+        assert_eq!(error.second_kind, DefinitionKind::Enum);
 
-        let message = format!("{error:#}");
+        let message = error.to_string();
         assert!(
             message.contains("'Shared'")
                 && message.contains("'first'")
@@ -2537,6 +2670,12 @@ mod tests {
         let local = vec![graph_test_def("Common", &[("value", f32_type())])];
 
         let error = local_shader_imports("shadowing", local, &shared_index).unwrap_err();
+        assert!(
+            error
+                .downcast_inner_ref::<GeneratedTypeNameCollision>()
+                .is_some(),
+            "{error:#?}"
+        );
 
         let message = format!("{error:#}");
         assert!(
@@ -2603,7 +2742,7 @@ mod tests {
     fn graph_test_split(
         defs: &[GeneratedStructDefinition],
         params: &[&str],
-    ) -> anyhow::Result<Vec<GraphSplitDef>> {
+    ) -> eros::Result<Vec<GraphSplitDef>, GraphSplitErrors> {
         graph_split_defs(
             defs,
             &params.iter().map(|name| (*name).into()).collect(),
@@ -2759,7 +2898,8 @@ mod tests {
             },
         };
         let result = render_compute_shader_file(&data, &TypeOwnerIndex::default(), "crate");
-        let error = format!("{:#}", result.err().unwrap());
+        // the source file is context, which only the Debug format prints
+        let error = format!("{:#?}", result.err().unwrap());
         assert!(
             error.contains("nested.compute.slang")
                 && error.contains("field 'nested' nests resource"),
@@ -2826,7 +2966,7 @@ mod tests {
                 optimization: OptimizationLevel::High,
             };
 
-            write_precompiled_shaders(config).unwrap();
+            write_precompiled_shaders(&config).unwrap();
 
             let rust_files = collect_module_roots(&tmp_dir_path.join("src"));
             assert!(
@@ -2903,7 +3043,7 @@ mod tests {
             optimization: OptimizationLevel::High,
         };
 
-        write_precompiled_shaders(config.clone()).unwrap();
+        write_precompiled_shaders(&config).unwrap();
         let baseline = contents(&compiled_dir);
         assert!(
             !baseline.is_empty(),
@@ -2914,15 +3054,27 @@ mod tests {
         // An output whose shader is gone does not survive a clean run.
         let orphan = compiled_dir.join("removed_shader.vert.spv");
         std::fs::write(&orphan, b"stale").unwrap();
-        write_precompiled_shaders(config.clone()).unwrap();
+        write_precompiled_shaders(&config).unwrap();
         assert!(!orphan.exists(), "orphaned output survived a clean run");
         assert_eq!(contents(&compiled_dir), baseline);
 
         // A shader that cannot compile aborts before anything is deleted.
         let broken = source_dir.join("broken.shader.slang");
         std::fs::write(&broken, "this is not valid slang").unwrap();
-        write_precompiled_shaders(config.clone())
+        let error = write_precompiled_shaders(&config)
             .expect_err("a shader that cannot compile must fail the run");
+        let debug = format!("{error:#?}");
+        assert!(debug.contains("Compile shaders in"), "{debug}");
+        let Ok(failed) = error.narrow::<ShaderReflectionFailed, _>() else {
+            panic!("a slang failure must classify as ShaderReflectionFailed: {debug}");
+        };
+        assert_eq!(failed.shader, "broken.shader.slang");
+        assert!(
+            failed
+                .downcast_ref::<mltrs_slang_reflection::SlangError>()
+                .is_some(),
+            "{failed:?}"
+        );
         assert_eq!(
             contents(&compiled_dir),
             baseline,
@@ -3082,7 +3234,7 @@ mod tests {
             optimization: OptimizationLevel::High,
         };
 
-        write_precompiled_shaders(config).unwrap();
+        write_precompiled_shaders(&config).unwrap();
 
         // Run cargo check on the generated code to verify it compiles
         // this is primarily to test the generated const layout assertions
@@ -4798,7 +4950,7 @@ float4 fragMain() : SV_Target {
         };
         let compiled_dir = config.compiled_shaders_dir.clone();
 
-        write_precompiled_shaders(config).unwrap();
+        write_precompiled_shaders(&config).unwrap();
 
         let mut entries: Vec<_> = std::fs::read_dir(&compiled_dir)
             .expect("Failed to read compiled shaders directory")

@@ -5,7 +5,7 @@
 use serde::Serialize;
 
 #[allow(unused_imports)]
-use mltrs::renderer::gpu_read::GPURead;
+use mltrs::renderer::gpu_read::{GPURead, GpuByteLengthMismatch, GpuReadErrors, InvalidGpuEnumTag};
 #[allow(unused_imports)]
 use mltrs::renderer::render_graph::GPUWrite;
 
@@ -26,10 +26,14 @@ const _: () = assert!(std::mem::size_of::<u32>() == 4);
 impl GPURead for Solution {
     const GPU_SIZE: usize = 4;
 
-    fn read_gpu(bytes: &[u8]) -> anyhow::Result<Self> {
-        anyhow::ensure!(
+    fn read_gpu(bytes: &[u8]) -> eros::Result<Self, GpuReadErrors> {
+        eros::ensure!(
             bytes.len() == Self::GPU_SIZE,
-            "invalid GPU readback byte length for Solution"
+            GpuByteLengthMismatch {
+                type_name: "Solution",
+                expected: Self::GPU_SIZE,
+                actual: bytes.len(),
+            }
         );
 
         Ok(Self {

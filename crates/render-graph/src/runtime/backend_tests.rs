@@ -19,6 +19,50 @@ use std::{cell::RefCell, rc::Rc};
 
 type Events = Rc<RefCell<Vec<String>>>;
 
+/// The fake backend's own failure, standing in for a Vulkan/allocation error.
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+#[error("{0} failed")]
+struct FakeFailure(&'static str);
+
+/// The fake backend's frame error: its own failure or one of the graph's.
+#[derive(Debug, thiserror::Error)]
+enum FakeFrameError {
+    #[error(transparent)]
+    Backend(#[from] FakeFailure),
+    #[error(transparent)]
+    Graph(eros::ErrorUnionAdapter<GraphFrameErrors>),
+}
+
+impl From<eros::ErrorUnion<GraphFrameErrors>> for FakeFrameError {
+    fn from(error: eros::ErrorUnion<GraphFrameErrors>) -> Self {
+        Self::Graph(error.adapter())
+    }
+}
+
+impl FakeFrameError {
+    fn into_graph(self) -> eros::ErrorUnion<GraphFrameErrors> {
+        match self {
+            Self::Graph(error) => error.union(),
+            Self::Backend(error) => panic!("expected a graph error, got {error:?}"),
+        }
+    }
+
+    fn into_backend(self) -> FakeFailure {
+        match self {
+            Self::Backend(error) => error,
+            Self::Graph(error) => panic!("expected a backend error, got {error:?}"),
+        }
+    }
+}
+
+fn fail_if(failed: bool, what: &'static str) -> Result<(), FakeFailure> {
+    if failed {
+        Err(FakeFailure(what))
+    } else {
+        Ok(())
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum FailPoint {
     Wait,
@@ -69,6 +113,7 @@ impl BackendTypes for Fake {
 }
 
 impl PreparationBackend for Fake {
+    type PrepareError = FakeFailure;
     fn max_image_dimension_2d(&self) -> u32 {
         self.max
     }
@@ -77,12 +122,12 @@ impl PreparationBackend for Fake {
         width: u32,
         height: u32,
         format: GraphFormat,
-    ) -> anyhow::Result<(PhysicalImage, Self::Resource)> {
+    ) -> Result<(PhysicalImage, Self::Resource), FakeFailure> {
         let id = self.allocated;
         self.events
             .borrow_mut()
             .push(format!("allocate:{id}:{width}:{height}:{format:?}"));
-        anyhow::ensure!(self.fail_allocation != Some(id), "allocation failed");
+        fail_if(self.fail_allocation == Some(id), "allocation")?;
         self.allocated += 1;
         let resource = Rc::new(Resource {
             id,
@@ -142,7 +187,7 @@ struct Frame<'a>(&'a Fake);
 
 impl FrameBackend for Frame<'_> {
     type Backend = Fake;
-    type Error = anyhow::Error;
+    type Error = FakeFrameError;
 
     fn lookup(&self) -> &dyn FrameLookup {
         self.0
@@ -152,10 +197,10 @@ impl FrameBackend for Frame<'_> {
         self,
         batch: crate::commands::CommandBatch,
         on_submitted: impl FnOnce(),
-    ) -> anyhow::Result<()> {
+    ) -> Result<(), FakeFrameError> {
         let event = |name: &str| self.0.events.borrow_mut().push(name.to_owned());
         event("wait");
-        anyhow::ensure!(self.0.fail != Some(FailPoint::Wait), "wait failed");
+        fail_if(self.0.fail == Some(FailPoint::Wait), "wait")?;
         batch.visit_writes(|uniform, index, bytes| {
             event(&format!("write:{uniform}:{index}:{}", bytes.len()))
         });
@@ -203,11 +248,11 @@ impl FrameBackend for Frame<'_> {
         }
 
         event("submit");
-        anyhow::ensure!(self.0.fail != Some(FailPoint::Submit), "submit failed");
+        fail_if(self.0.fail == Some(FailPoint::Submit), "submit")?;
         on_submitted();
         event("commit");
         event("present");
-        anyhow::ensure!(self.0.fail != Some(FailPoint::Present), "present failed");
+        fail_if(self.0.fail == Some(FailPoint::Present), "present")?;
 
         Ok(())
     }
@@ -270,7 +315,20 @@ fn graph(extent: u32) -> RenderGraph<ComputeNode<Params>> {
 #[test]
 fn backend_prepare_extent_before_allocation() {
     let mut backend = Fake::default();
-    assert!(graph(65).prepare(&mut backend).is_err());
+    let Err(error) = graph(65).prepare(&mut backend) else {
+        panic!("an oversized texture was prepared");
+    };
+    assert_eq!(
+        error.downcast_inner_ref::<crate::error::TextureExtentsExceedDevice>(),
+        Some(&crate::error::TextureExtentsExceedDevice {
+            max: 64,
+            textures: vec![crate::error::OversizedTexture {
+                texture: "history".into(),
+                width: 65,
+                height: 65,
+            }],
+        })
+    );
     assert!(backend.events.borrow().is_empty());
 }
 
@@ -324,7 +382,15 @@ fn backend_partial_prepare_failure() {
         fail_allocation: Some(1),
         ..Default::default()
     };
-    assert!(graph(8).prepare(&mut backend).is_err());
+    let Err(error) = graph(8).prepare(&mut backend) else {
+        panic!("a failed allocation was prepared");
+    };
+    assert_eq!(
+        error.downcast_inner_ref::<FakeFailure>(),
+        Some(&FakeFailure("allocation"))
+    );
+    let report = format!("{error:#?}");
+    assert!(report.contains("texture history image 1"), "{report}");
     assert_eq!(backend.registered.len(), 1);
     assert!(
         !backend
@@ -343,13 +409,15 @@ fn backend_dropped_buffer_rejected() {
     let mut prepared = graph(8).prepare(&mut backend).unwrap();
     backend.live = false;
     backend.events.borrow_mut().clear();
+    let error = prepared
+        .execute(Frame(&backend), &())
+        .unwrap_err()
+        .into_graph();
     assert!(
-        prepared
-            .execute(Frame(&backend), &())
-            .unwrap_err()
-            .to_string()
-            .contains("dropped")
+        error.is_inner::<crate::error::UniformBufferDropped>(),
+        "{error}"
     );
+    assert!(error.to_string().contains("dropped"));
     assert!(backend.events.borrow().is_empty());
 }
 
@@ -371,7 +439,19 @@ fn backend_index_range_is_checked_against_the_live_index_count() {
         .prepare(&mut backend)
         .unwrap();
 
-    let error = prepared.execute(Frame(&backend), &9).unwrap_err();
+    let error = prepared
+        .execute(Frame(&backend), &9)
+        .unwrap_err()
+        .into_graph();
+    assert_eq!(
+        error.downcast_inner_ref::<crate::error::IndexRangeOutOfBounds>(),
+        Some(&crate::error::IndexRangeOutOfBounds {
+            index_buffer: 7,
+            first_index: 6,
+            index_count: 12,
+            whole: 12,
+        })
+    );
     assert!(error.to_string().contains("out of bounds"), "{error}");
     assert!(backend.events.borrow().is_empty(), "nothing submitted");
 }
@@ -391,8 +471,18 @@ fn backend_dropped_index_buffer_rejected() {
         .unwrap();
     backend.index_buffers_live = false;
 
-    let error = prepared.execute(Frame(&backend), &9).unwrap_err();
-    assert!(error.to_string().contains("buf.Index.7"), "{error}");
+    let error = prepared
+        .execute(Frame(&backend), &9)
+        .unwrap_err()
+        .into_graph();
+    assert_eq!(
+        error.downcast_inner_ref::<crate::error::BufferDropped>(),
+        Some(&crate::error::BufferDropped {
+            name: "buf.Index.7".to_string(),
+            kind: "Index",
+            slot: 7,
+        })
+    );
     assert!(error.to_string().contains("dropped"), "{error}");
     assert!(backend.events.borrow().is_empty());
 }
@@ -407,26 +497,29 @@ fn backend_upload_capacity_rejected() {
     .unwrap()
     .prepare(&mut backend)
     .unwrap();
+    let error = prepared
+        .execute(Frame(&backend), &vec![1, 2])
+        .unwrap_err()
+        .into_graph();
     assert!(
-        prepared
-            .execute(Frame(&backend), &vec![1, 2])
-            .unwrap_err()
-            .to_string()
-            .contains("capacity")
+        error.is_inner::<crate::error::UploadExceedsCapacity>(),
+        "{error}"
     );
+    assert!(error.to_string().contains("capacity"));
     assert!(backend.events.borrow().is_empty());
 }
 
 #[test]
 fn backend_cursor_unchanged_on_submission_failure() {
-    for fail in [FailPoint::Wait, FailPoint::Submit] {
+    for (fail, what) in [(FailPoint::Wait, "wait"), (FailPoint::Submit, "submit")] {
         let mut backend = Fake {
             fail: Some(fail),
             ..Default::default()
         };
         let mut prepared = graph(8).prepare(&mut backend).unwrap();
         let before = prepared.tex[0].cursor;
-        assert!(prepared.execute(Frame(&backend), &()).is_err());
+        let error = prepared.execute(Frame(&backend), &()).unwrap_err();
+        assert_eq!(error.into_backend(), FakeFailure(what));
         assert_eq!(prepared.tex[0].cursor, before);
     }
 }
@@ -439,7 +532,8 @@ fn backend_cursor_advances_despite_presentation_failure() {
     };
     let mut prepared = graph(8).prepare(&mut backend).unwrap();
     let before = prepared.tex[0].cursor;
-    assert!(prepared.execute(Frame(&backend), &()).is_err());
+    let error = prepared.execute(Frame(&backend), &()).unwrap_err();
+    assert_eq!(error.into_backend(), FakeFailure("present"));
     assert_ne!(prepared.tex[0].cursor, before);
 }
 
@@ -656,6 +750,7 @@ fn backend_dynamic_draw_plan() {
     assert!(
         short
             .unwrap_err()
+            .into_graph()
             .to_string()
             .contains("received 100 bytes")
     );
@@ -663,6 +758,7 @@ fn backend_dynamic_draw_plan() {
     assert!(
         missing
             .unwrap_err()
+            .into_graph()
             .to_string()
             .contains("2 nodes received 1")
     );

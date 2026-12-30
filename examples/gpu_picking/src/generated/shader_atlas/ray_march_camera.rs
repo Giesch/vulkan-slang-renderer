@@ -6,7 +6,7 @@ use serde::Serialize;
 
 use super::mltrs::Projection;
 #[allow(unused_imports)]
-use mltrs::renderer::gpu_read::GPURead;
+use mltrs::renderer::gpu_read::{GPURead, GpuByteLengthMismatch, GpuReadErrors, InvalidGpuEnumTag};
 #[allow(unused_imports)]
 use mltrs::renderer::render_graph::GPUWrite;
 
@@ -31,10 +31,14 @@ const _: () = assert!(std::mem::size_of::<glam::Vec3>() == 12);
 impl GPURead for RayMarchCamera {
     const GPU_SIZE: usize = 80;
 
-    fn read_gpu(bytes: &[u8]) -> anyhow::Result<Self> {
-        anyhow::ensure!(
+    fn read_gpu(bytes: &[u8]) -> eros::Result<Self, GpuReadErrors> {
+        eros::ensure!(
             bytes.len() == Self::GPU_SIZE,
-            "invalid GPU readback byte length for RayMarchCamera"
+            GpuByteLengthMismatch {
+                type_name: "RayMarchCamera",
+                expected: Self::GPU_SIZE,
+                actual: bytes.len(),
+            }
         );
 
         Ok(Self {

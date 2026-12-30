@@ -100,6 +100,7 @@ fn execute(
             velocity: Vec2::ZERO,
         }]
     };
+
     prepared.execute(
         frame,
         &(

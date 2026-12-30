@@ -11,7 +11,7 @@ use serde::Serialize;
 pub use super::mltrs::Projection;
 pub use super::ray_march_camera::RayMarchCamera;
 #[allow(unused_imports)]
-use mltrs::renderer::gpu_read::GPURead;
+use mltrs::renderer::gpu_read::{GPURead, GpuByteLengthMismatch, GpuReadErrors, InvalidGpuEnumTag};
 use mltrs::renderer::render_graph::GPUWrite;
 use mltrs::renderer::*;
 use mltrs::shaders::atlas::{PrecompiledShader, PrecompiledShaders, ShaderAtlasEntry};
@@ -94,10 +94,14 @@ pub struct Resources<'a> {
 impl GPURead for BoxRect {
     const GPU_SIZE: usize = 96;
 
-    fn read_gpu(bytes: &[u8]) -> anyhow::Result<Self> {
-        anyhow::ensure!(
+    fn read_gpu(bytes: &[u8]) -> eros::Result<Self, GpuReadErrors> {
+        eros::ensure!(
             bytes.len() == Self::GPU_SIZE,
-            "invalid GPU readback byte length for BoxRect"
+            GpuByteLengthMismatch {
+                type_name: "BoxRect",
+                expected: Self::GPU_SIZE,
+                actual: bytes.len(),
+            }
         );
 
         Ok(Self {
@@ -113,10 +117,14 @@ impl GPURead for BoxRect {
 impl GPURead for Sphere {
     const GPU_SIZE: usize = 32;
 
-    fn read_gpu(bytes: &[u8]) -> anyhow::Result<Self> {
-        anyhow::ensure!(
+    fn read_gpu(bytes: &[u8]) -> eros::Result<Self, GpuReadErrors> {
+        eros::ensure!(
             bytes.len() == Self::GPU_SIZE,
-            "invalid GPU readback byte length for Sphere"
+            GpuByteLengthMismatch {
+                type_name: "Sphere",
+                expected: Self::GPU_SIZE,
+                actual: bytes.len(),
+            }
         );
 
         Ok(Self {

@@ -204,7 +204,7 @@ fn real_roc_codegen_gate() {
         String::from_utf8_lossy(&false_output.stderr)
     );
     assert!(
-        false_text.contains("Ran 1 tests")
+        false_text.contains("Ran 1 test")
             && false_text.contains("1 failed")
             && false_text.contains("0 compiler errors"),
         "{false_text}"

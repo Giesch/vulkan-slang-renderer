@@ -31,25 +31,25 @@ use render_graph_api_checks::generated::shader_atlas::mesh::{
 fn graphics_pipeline(
     renderer: &mut Renderer,
     params: &UniformBufferHandle<MeshParams>,
-) -> anyhow::Result<PipelineHandle<Graphics, NoPush>> {
+) -> eros::Result<PipelineHandle<Graphics, NoPush>> {
     let config: PipelineConfig<'_, Graphics, NoPush> =
         mesh::Shader::init().pipeline_config(Resources {
             mesh_params_buffer: params,
         });
 
-    renderer.create_pipeline(config)
+    Ok(renderer.create_pipeline(config)?)
 }
 
 fn indirect_pipeline(
     renderer: &mut Renderer,
     params: &UniformBufferHandle<IndirectMeshParams>,
-) -> anyhow::Result<PipelineHandle<GraphicsIndirect, NoPush>> {
+) -> eros::Result<PipelineHandle<GraphicsIndirect, NoPush>> {
     let config: PipelineConfig<'_, GraphicsIndirect, NoPush> = indirect_mesh::Shader::init()
         .pipeline_config(indirect_mesh::Resources {
             indirect_mesh_params_buffer: params,
         });
 
-    renderer.create_pipeline(config)
+    Ok(renderer.create_pipeline(config)?)
 }
 
 /// One vertex buffer and one index buffer, shared by every draw below.
@@ -57,7 +57,7 @@ fn mesh_buffers(
     renderer: &mut Renderer,
     vertices: &[MeshVertex],
     indices: &[u32],
-) -> anyhow::Result<(SingletonBufferHandle<MeshVertex>, IndexBufferHandle)> {
+) -> eros::Result<(SingletonBufferHandle<MeshVertex>, IndexBufferHandle)> {
     let vertex_buffer = renderer.create_singleton_buffer(vertices)?;
     let index_buffer = renderer.create_index_buffer(indices, vertex_buffer.len())?;
     let _: u32 = index_buffer.index_count();

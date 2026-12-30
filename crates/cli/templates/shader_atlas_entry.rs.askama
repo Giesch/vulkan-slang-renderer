@@ -9,6 +9,7 @@ use std::io::Cursor;
 
 use ash::util::read_spv;
 {% if enum_defs.len() > 0 -%}
+use eros::IntoUnion as _;
 use facet::Facet;
 {% endif -%}
 use serde::Serialize;
@@ -17,7 +18,7 @@ use serde::Serialize;
 pub use {{ import.use_path() }};
 {% endfor -%}
 #[allow(unused_imports)]
-use {{ import_root }}::renderer::gpu_read::GPURead;
+use {{ import_root }}::renderer::gpu_read::{GPURead, GpuByteLengthMismatch, GpuReadErrors, InvalidGpuEnumTag};
 use {{ import_root }}::renderer::render_graph::GPUWrite;
 use {{ import_root }}::renderer::*;
 use {{ import_root }}::shaders::atlas::{PrecompiledShader, PrecompiledShaders, ShaderAtlasEntry};

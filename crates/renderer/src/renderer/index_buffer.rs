@@ -7,6 +7,8 @@
 
 use ash::vk;
 
+use super::error::InvalidIndices;
+
 /// Index into `Renderer::index_buffers`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct IndexBufferIndex(usize);
@@ -93,17 +95,20 @@ pub(super) fn validate_indices(
     indices: &[u32],
     vertex_count: u32,
     check_bounds: bool,
-) -> anyhow::Result<()> {
-    anyhow::ensure!(
-        !indices.is_empty(),
-        "an index buffer needs at least one index; vulkan cannot allocate an empty buffer"
-    );
-    anyhow::ensure!(
-        vertex_count > 0,
-        "an index buffer needs a nonzero vertex count to index into"
-    );
-    u32::try_from(indices.len())
-        .map_err(|_| anyhow::anyhow!("{} indices exceed u32::MAX", indices.len()))?;
+) -> Result<(), InvalidIndices> {
+    if indices.is_empty() {
+        return Err(InvalidIndices::Empty);
+    }
+
+    if vertex_count == 0 {
+        return Err(InvalidIndices::ZeroVertexCount);
+    }
+
+    if u32::try_from(indices.len()).is_err() {
+        return Err(InvalidIndices::TooMany {
+            index_count: indices.len(),
+        });
+    }
 
     if !check_bounds {
         return Ok(());
@@ -112,12 +117,14 @@ pub(super) fn validate_indices(
     let out_of_bounds = indices
         .iter()
         .enumerate()
-        .find(|&(_, &vertex_index)| vertex_index >= vertex_count);
+        .map(|(position, &vertex_index)| (position, vertex_index))
+        .find(|&(_, vertex_index)| vertex_index >= vertex_count);
     if let Some((position, vertex_index)) = out_of_bounds {
-        anyhow::bail!(
-            "index {position} of the index buffer is {vertex_index}, which is out of bounds \
-             for a vertex count of {vertex_count}"
-        );
+        return Err(InvalidIndices::OutOfBounds {
+            position,
+            vertex_index,
+            vertex_count,
+        });
     }
 
     Ok(())
@@ -125,7 +132,7 @@ pub(super) fn validate_indices(
 
 #[cfg(test)]
 mod tests {
-    use super::validate_indices;
+    use super::{InvalidIndices, validate_indices};
 
     #[test]
     fn in_bounds_indices_are_accepted() {
@@ -135,6 +142,7 @@ mod tests {
     #[test]
     fn empty_indices_are_rejected() {
         let error = validate_indices(&[], 3, true).unwrap_err();
+        assert_eq!(error, InvalidIndices::Empty);
         assert!(error.to_string().contains("at least one index"), "{error}");
 
         // emptiness is checked even when the bounds scan is off
@@ -144,6 +152,7 @@ mod tests {
     #[test]
     fn a_zero_vertex_count_is_rejected() {
         let error = validate_indices(&[0], 0, true).unwrap_err();
+        assert_eq!(error, InvalidIndices::ZeroVertexCount);
         assert!(
             error.to_string().contains("nonzero vertex count"),
             "{error}"
@@ -154,11 +163,32 @@ mod tests {
 
     #[test]
     fn an_out_of_bounds_index_names_its_position_and_the_vertex_count() {
-        let error = validate_indices(&[0, 1, 2, 3, 1], 3, true).unwrap_err();
+        let error = validate_indices(&[0, 1, 2, 4, 1], 3, true).unwrap_err();
+        assert_eq!(
+            error,
+            InvalidIndices::OutOfBounds {
+                position: 3,
+                vertex_index: 4,
+                vertex_count: 3,
+            }
+        );
         let message = error.to_string();
         assert!(message.contains("index 3"), "{message}");
-        assert!(message.contains("is 3"), "{message}");
+        assert!(message.contains("is 4"), "{message}");
         assert!(message.contains("vertex count of 3"), "{message}");
+    }
+
+    #[test]
+    fn an_index_equal_to_the_vertex_count_is_rejected() {
+        let error = validate_indices(&[3], 3, true).unwrap_err();
+        assert_eq!(
+            error,
+            InvalidIndices::OutOfBounds {
+                position: 0,
+                vertex_index: 3,
+                vertex_count: 3,
+            }
+        );
     }
 
     #[test]

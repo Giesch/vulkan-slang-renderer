@@ -11,6 +11,8 @@ impl BackendTypes for Backend {
     type Resource = ();
 }
 impl PreparationBackend for Backend {
+    type PrepareError = std::convert::Infallible;
+
     fn max_image_dimension_2d(&self) -> u32 {
         64
     }
@@ -19,7 +21,7 @@ impl PreparationBackend for Backend {
         _: u32,
         _: u32,
         _: GraphFormat,
-    ) -> anyhow::Result<(PhysicalImage, ())> {
+    ) -> Result<(PhysicalImage, ()), Self::PrepareError> {
         unreachable!("upload tests allocate no textures")
     }
 }
@@ -97,11 +99,13 @@ fn storage_case(target: Option<UploadTarget>, succeeds: bool) {
     let mut graph = graph.prepare(&mut backend).unwrap();
     let result = graph.execute(Frame(&backend), &(vec![1], vec![2, 3]));
     assert_eq!(result.is_ok(), succeeds);
+    if let Err(error) = &result {
+        assert!(
+            matches!(error, crate::renderer::DrawError::Upload(_)),
+            "expected an upload rejection, got {error:#?}"
+        );
+    }
     if !succeeds {
-        assert!(matches!(
-            result,
-            Err(crate::renderer::DrawError::DrawError(_))
-        ));
         assert!(
             backend.events.borrow().is_empty(),
             "no partial write, submit, or commit"
@@ -113,6 +117,45 @@ fn storage_case(target: Option<UploadTarget>, succeeds: bool) {
         );
     }
 }
+
+#[test]
+fn execute_returns_graph_errors_typed_and_backend_errors_unchanged() {
+    use crate::renderer::DrawError;
+    use mltrs_render_graph::error::UploadExceedsCapacity;
+
+    let mut backend = Backend {
+        targets: vec![None],
+        events: RefCell::new(vec![]),
+    };
+    let mut graph = RenderGraph::new(
+        ResourcePlanner::new(),
+        upload(CpuUpdatedSlot::<u32>::from_backend(0, 1)),
+    )
+    .unwrap()
+    .prepare(&mut backend)
+    .unwrap();
+
+    let error = graph.execute(Frame(&backend), &vec![1, 2]).unwrap_err();
+    let DrawError::Graph(adapter) = error else {
+        panic!("expected DrawError::Graph, got {error:#?}");
+    };
+    assert_eq!(
+        adapter.as_ref().downcast_inner_ref(),
+        Some(&UploadExceedsCapacity {
+            buffer: 0,
+            len: 2,
+            capacity: 1,
+        })
+    );
+
+    let error = graph.execute(Frame(&backend), &vec![1]).unwrap_err();
+    let DrawError::Upload(rejected) = error else {
+        panic!("expected DrawError::Upload, got {error:#?}");
+    };
+    assert_eq!(rejected, UploadRejected::NotLive { index: 0 });
+    assert!(backend.events.borrow().is_empty(), "nothing submitted");
+}
+
 #[test]
 fn forged_storage_capacity_rejected_before_any_write() {
     let mut bytes = [0xa5; 8];

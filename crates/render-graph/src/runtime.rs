@@ -48,13 +48,21 @@ mod lower;
 #[cfg(test)]
 mod test_desc;
 mod validate;
+pub(crate) use validate::{GraphError, validation_message};
 
 pub use desc::GraphFormat;
 
 use std::marker::PhantomData;
 
+use eros::{Context, IntoUnion, ReshapeUnion};
+
 use crate::backend::{BackendTypes, BindingLookup, FrameBackend, FrameLookup, PreparationBackend};
 use crate::commands::{DrawCallConfig, PendingDrawCommand, PickingDrawConfig, PushConstantBytes};
+use crate::error::{
+    BufferDropped, BufferLivenessErrors, FrameValueCountMismatch, GraphFrameErrors,
+    GraphValidationFailed, IndexRangeOutOfBounds, NewErrors, PlanErrors, PrepareErrors,
+    TextureExtentsExceedDevice, UniformBufferDropped, UploadExceedsCapacity,
+};
 use desc::{SizeClass, TexDecl, TexUsage};
 use expand::TexRunState;
 use lower::{LowerCtx, LowerDrawCall, PushInput, UniformInput};
@@ -740,7 +748,7 @@ pub trait GraphNode {
     fn lower(&self, cx: &mut LowerCtx);
 
     /// Plans this node's commands and data writes for the current frame.
-    fn plan(&self, frame_data: &Self::Frame, cx: &mut PlanCtx<'_>) -> anyhow::Result<()>;
+    fn plan(&self, frame_data: &Self::Frame, cx: &mut PlanCtx<'_>) -> eros::Result<(), PlanErrors>;
 }
 
 /// A compute dispatch writing one uniform params buffer per frame.
@@ -830,7 +838,7 @@ impl<S: GraphShaderParams + GPUWrite, P: GraphPush> GraphNode for ComputeNode<S,
         )
     }
 
-    fn plan(&self, frame_data: &Self::Frame, cx: &mut PlanCtx<'_>) -> anyhow::Result<()> {
+    fn plan(&self, frame_data: &Self::Frame, cx: &mut PlanCtx<'_>) -> eros::Result<(), PlanErrors> {
         let resolver = cx.resolver();
         let value = S::assemble(frame_data, &self.bindings, &resolver);
         let push = self.push.payload(&resolver);
@@ -1129,7 +1137,7 @@ impl<S: GraphShaderParams + GPUWrite, P: GraphPush, I: crate::backend::IndexedIn
     fn lower(&self, cx: &mut LowerCtx) {
         self.draw.lower(cx);
     }
-    fn plan(&self, data: &Self::Frame, cx: &mut PlanCtx<'_>) -> anyhow::Result<()> {
+    fn plan(&self, data: &Self::Frame, cx: &mut PlanCtx<'_>) -> eros::Result<(), PlanErrors> {
         self.draw.plan(data, cx)
     }
 }
@@ -1179,12 +1187,12 @@ impl<S: GraphShaderParams + GPUWrite, P: GraphPush> GraphNode for DrawNode<S, P>
         )
     }
 
-    fn plan(&self, frame_data: &Self::Frame, cx: &mut PlanCtx<'_>) -> anyhow::Result<()> {
+    fn plan(&self, frame_data: &Self::Frame, cx: &mut PlanCtx<'_>) -> eros::Result<(), PlanErrors> {
         let pipeline_index = self.pipeline_index;
         let value = S::assemble(frame_data, &self.bindings, &cx.resolver());
         cx.stage_uniform(self.uniform, &value);
         let push_constants = self.push.payload(&cx.resolver()).bytes;
-        let draw_call = cx.draw_call(self.call)?;
+        let draw_call = cx.draw_call(self.call).union()?;
         cx.draws.push(PendingDrawCommand {
             pipeline_index,
             draw_call,
@@ -1223,7 +1231,7 @@ impl<C: PickingCursor> GraphNode for PickingNode<C> {
         cx.picking(self.pipeline_index)
     }
 
-    fn plan(&self, frame_data: &Self::Frame, cx: &mut PlanCtx<'_>) -> anyhow::Result<()> {
+    fn plan(&self, frame_data: &Self::Frame, cx: &mut PlanCtx<'_>) -> eros::Result<(), PlanErrors> {
         cx.picking = Some(PickingDrawConfig {
             pipeline_index: self.pipeline_index,
             position: frame_data.position(),
@@ -1253,8 +1261,8 @@ impl<T: GPUWrite> GraphNode for UploadNode<T> {
         )
     }
 
-    fn plan(&self, frame_data: &Self::Frame, cx: &mut PlanCtx<'_>) -> anyhow::Result<()> {
-        cx.staged.stage_storage(self.slot, frame_data)?;
+    fn plan(&self, frame_data: &Self::Frame, cx: &mut PlanCtx<'_>) -> eros::Result<(), PlanErrors> {
+        cx.staged.stage_storage(self.slot, frame_data).union()?;
 
         Ok(())
     }
@@ -1279,7 +1287,7 @@ impl<B: GraphNode> GraphNode for RepeatNode<B> {
         cx.end_repeat();
     }
 
-    fn plan(&self, frame_data: &Self::Frame, cx: &mut PlanCtx<'_>) -> anyhow::Result<()> {
+    fn plan(&self, frame_data: &Self::Frame, cx: &mut PlanCtx<'_>) -> eros::Result<(), PlanErrors> {
         for _ in 0..frame_data.0.0 {
             self.body.plan(&frame_data.1, cx)?;
         }
@@ -1307,7 +1315,7 @@ impl<B: GraphNode> GraphNode for OptionalNode<B> {
         cx.end_optional();
     }
 
-    fn plan(&self, frame_data: &Self::Frame, cx: &mut PlanCtx<'_>) -> anyhow::Result<()> {
+    fn plan(&self, frame_data: &Self::Frame, cx: &mut PlanCtx<'_>) -> eros::Result<(), PlanErrors> {
         match frame_data {
             Some(inner_frame) => self.inner.plan(inner_frame, cx),
             None => Ok(()),
@@ -1355,12 +1363,13 @@ impl<N: GraphNode> GraphNode for Vec<N> {
         }
     }
 
-    fn plan(&self, frame_data: &Self::Frame, cx: &mut PlanCtx<'_>) -> anyhow::Result<()> {
-        anyhow::ensure!(
+    fn plan(&self, frame_data: &Self::Frame, cx: &mut PlanCtx<'_>) -> eros::Result<(), PlanErrors> {
+        eros::ensure!(
             frame_data.len() == self.len(),
-            "render graph: {} nodes received {} frame values",
-            self.len(),
-            frame_data.len(),
+            FrameValueCountMismatch {
+                nodes: self.len(),
+                values: frame_data.len(),
+            }
         );
         for (node, frame) in self.iter().zip(frame_data) {
             node.plan(frame, cx)?;
@@ -1379,7 +1388,7 @@ impl<N: GraphNode, const K: usize> GraphNode for [N; K] {
         }
     }
 
-    fn plan(&self, frame_data: &Self::Frame, cx: &mut PlanCtx<'_>) -> anyhow::Result<()> {
+    fn plan(&self, frame_data: &Self::Frame, cx: &mut PlanCtx<'_>) -> eros::Result<(), PlanErrors> {
         for (node, frame) in self.iter().zip(frame_data) {
             node.plan(frame, cx)?;
         }
@@ -1398,7 +1407,7 @@ macro_rules! impl_graph_node_for_tuple {
                 $(self.$f.lower(cx);)+
             }
 
-            fn plan(&self, frame_data: &Self::Frame, cx: &mut PlanCtx<'_>) -> anyhow::Result<()> {
+            fn plan(&self, frame_data: &Self::Frame, cx: &mut PlanCtx<'_>) -> eros::Result<(), PlanErrors> {
                 $(self.$f.plan(&frame_data.$f, cx)?;)+
 
                 Ok(())
@@ -1529,14 +1538,18 @@ impl StagedWrites {
         start..start + len
     }
 
-    fn stage_storage<T>(&mut self, slot: CpuUpdatedSlot<T>, data: &[T]) -> anyhow::Result<()> {
-        anyhow::ensure!(
-            data.len() <= slot.len as usize,
-            "render graph: upload to storage buffer {} has {} elements; capacity is {}",
-            slot.index,
-            data.len(),
-            slot.len,
-        );
+    fn stage_storage<T>(
+        &mut self,
+        slot: CpuUpdatedSlot<T>,
+        data: &[T],
+    ) -> Result<(), UploadExceedsCapacity> {
+        if data.len() > slot.len as usize {
+            return Err(UploadExceedsCapacity {
+                buffer: slot.index,
+                len: data.len(),
+                capacity: slot.len,
+            });
+        }
         let byte_range = self.stage(data);
         self.targets.push(StagedTarget::Storage {
             buffer_index: slot.index,
@@ -1571,7 +1584,7 @@ impl PlanCtx<'_> {
     /// Resolves a lowered draw call against the live index buffers. The
     /// backend's index count is authoritative: [`RenderGraph::new`] checked
     /// index ranges against the count recorded when the slot was minted.
-    fn draw_call(&self, call: LowerDrawCall) -> anyhow::Result<DrawCallConfig> {
+    fn draw_call(&self, call: LowerDrawCall) -> Result<DrawCallConfig, IndexRangeOutOfBounds> {
         let draw_call = match call {
             LowerDrawCall::VertexCount(vertex_count) => DrawCallConfig::VertexCount(vertex_count),
             LowerDrawCall::IndexFullRange { indices } => DrawCallConfig::Indexed {
@@ -1585,12 +1598,15 @@ impl PlanCtx<'_> {
                 index_count,
             } => {
                 let whole = self.renderer.index_count(indices.index);
-                anyhow::ensure!(
-                    range_in_bounds(first_index, index_count, whole),
-                    "render graph: index range [{first_index}, {first_index} + {index_count}) \
-                     is out of bounds for index buffer {} ({whole} indices)",
-                    indices.index,
-                );
+                if !range_in_bounds(first_index, index_count, whole) {
+                    return Err(IndexRangeOutOfBounds {
+                        index_buffer: indices.index,
+                        first_index,
+                        index_count,
+                        whole,
+                    });
+                }
+
                 DrawCallConfig::Indexed {
                     index_buffer: indices.index,
                     first_index,
@@ -1646,7 +1662,7 @@ pub struct RenderGraph<N: GraphNode> {
 
 impl<N: GraphNode> RenderGraph<N> {
     /// Validate and create the graph.
-    pub fn new(resources: ResourcePlanner, nodes: N) -> anyhow::Result<Self> {
+    pub fn new(resources: ResourcePlanner, nodes: N) -> eros::Result<Self, NewErrors> {
         let mut lower = LowerCtx::new(resources.decls);
         nodes.lower(&mut lower);
         let lowered = lower.finish();
@@ -1659,9 +1675,10 @@ impl<N: GraphNode> RenderGraph<N> {
                 vec![]
             }
         };
-        if !errors.is_empty() {
-            anyhow::bail!(validate::validation_message(&errors));
-        }
+        eros::ensure!(
+            errors.is_empty(),
+            GraphValidationFailed { problems: errors }
+        );
 
         let buffer_slots = lowered
             .desc
@@ -1700,26 +1717,35 @@ impl<N: GraphNode> RenderGraph<N> {
     pub fn prepare<B: PreparationBackend>(
         self,
         renderer: &mut B,
-    ) -> anyhow::Result<PreparedRenderGraph<N, B>>
+    ) -> eros::Result<PreparedRenderGraph<N, B>, PrepareErrors<B::PrepareError>>
     where
         N: CompatibleWith<B>,
     {
         let max = renderer.max_image_dimension_2d();
-        let extent_errors = validate::extent_limit_errors(&self.texture_decls, max);
-        if !extent_errors.is_empty() {
-            anyhow::bail!(validate::validation_message(&extent_errors));
-        }
+        let textures = validate::extent_limit_errors(&self.texture_decls, max);
+        eros::ensure!(
+            textures.is_empty(),
+            TextureExtentsExceedDevice { max, textures }
+        );
 
         let mut phys = vec![];
         let mut keep_alive = vec![];
         for (i, decl) in self.texture_decls.iter().enumerate() {
             let phys_count = self.tex_phys[i];
             let mut images = vec![];
-            for _ in 0..phys_count {
+            for image_index in 0..phys_count {
                 let SizeClass::Fixed(width, height) = decl.size else {
                     unreachable!()
                 };
-                let (image, resource) = renderer.prepare_image(width, height, decl.format)?;
+                let (image, resource) = renderer
+                    .prepare_image(width, height, decl.format)
+                    .union()
+                    .with_context(|| {
+                        format!(
+                            "Prepare render graph texture {} image {image_index} ({width}x{height} {:?})",
+                            decl.name, decl.format
+                        )
+                    })?;
                 images.push(PhysImage {
                     storage: image.storage,
                     sampled: image.sampled,
@@ -1757,11 +1783,11 @@ impl<N: GraphNode, B: BackendTypes> PreparedRenderGraph<N, B> {
     // instead of references to owned ones.
     // TODO An alternative would be to use reference counted handles
     // that keep resources alive while a graph referencing them is alive.
-    fn validate_buffers(&self, lookup: &dyn FrameLookup) -> anyhow::Result<()> {
+    fn validate_buffers(&self, lookup: &dyn FrameLookup) -> eros::Result<(), BufferLivenessErrors> {
         for index in &self.uniform_slots {
-            anyhow::ensure!(
+            eros::ensure!(
                 lookup.uniform_live(*index),
-                "render graph: uniform buffer slot {index} was dropped"
+                UniformBufferDropped { slot: *index }
             );
         }
 
@@ -1773,18 +1799,22 @@ impl<N: GraphNode, B: BackendTypes> PreparedRenderGraph<N, B> {
                 | desc::BufferKind::Immutable
                 | desc::BufferKind::Storage => lookup.storage_live(slot.index),
             };
-            anyhow::ensure!(
+            eros::ensure!(
                 live,
-                "render graph: {} ({:?}, slot {}) was dropped",
-                slot.name,
-                slot.kind,
-                slot.index,
+                BufferDropped {
+                    name: slot.name.clone(),
+                    kind: slot.kind.name(),
+                    slot: slot.index,
+                }
             );
         }
 
         Ok(())
     }
 
+    /// Plans and submits one frame. The graph's own errors
+    /// ([`GraphFrameErrors`]) are converted into the backend's error type;
+    /// errors from the backend are returned as is.
     pub fn execute<F: FrameBackend<Backend = B>>(
         &mut self,
         frame: F,
@@ -1793,7 +1823,8 @@ impl<N: GraphNode, B: BackendTypes> PreparedRenderGraph<N, B> {
     where
         N: CompatibleWith<B>,
     {
-        self.validate_buffers(frame.lookup())?;
+        self.validate_buffers(frame.lookup())
+            .widen::<GraphFrameErrors, _>()?;
         let mut cx = PlanCtx {
             tex: self.tex.clone(),
             phys: &self.phys,
@@ -1803,7 +1834,9 @@ impl<N: GraphNode, B: BackendTypes> PreparedRenderGraph<N, B> {
             staged: StagedWrites::default(),
             picking: None,
         };
-        self.nodes.plan(params, &mut cx)?;
+        self.nodes
+            .plan(params, &mut cx)
+            .widen::<GraphFrameErrors, _>()?;
         let PlanCtx {
             tex,
             dispatches,

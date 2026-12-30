@@ -10,7 +10,7 @@ use serde::Serialize;
 
 pub use super::mltrs::Projection;
 #[allow(unused_imports)]
-use mltrs::renderer::gpu_read::GPURead;
+use mltrs::renderer::gpu_read::{GPURead, GpuByteLengthMismatch, GpuReadErrors, InvalidGpuEnumTag};
 use mltrs::renderer::render_graph::GPUWrite;
 use mltrs::renderer::*;
 use mltrs::shaders::atlas::{PrecompiledShader, PrecompiledShaders, ShaderAtlasEntry};
@@ -102,10 +102,14 @@ pub struct Resources<'a> {
 impl GPURead for DebugBox {
     const GPU_SIZE: usize = 32;
 
-    fn read_gpu(bytes: &[u8]) -> anyhow::Result<Self> {
-        anyhow::ensure!(
+    fn read_gpu(bytes: &[u8]) -> eros::Result<Self, GpuReadErrors> {
+        eros::ensure!(
             bytes.len() == Self::GPU_SIZE,
-            "invalid GPU readback byte length for DebugBox"
+            GpuByteLengthMismatch {
+                type_name: "DebugBox",
+                expected: Self::GPU_SIZE,
+                actual: bytes.len(),
+            }
         );
 
         Ok(Self {
@@ -119,10 +123,14 @@ impl GPURead for DebugBox {
 impl GPURead for Sprite {
     const GPU_SIZE: usize = 64;
 
-    fn read_gpu(bytes: &[u8]) -> anyhow::Result<Self> {
-        anyhow::ensure!(
+    fn read_gpu(bytes: &[u8]) -> eros::Result<Self, GpuReadErrors> {
+        eros::ensure!(
             bytes.len() == Self::GPU_SIZE,
-            "invalid GPU readback byte length for Sprite"
+            GpuByteLengthMismatch {
+                type_name: "Sprite",
+                expected: Self::GPU_SIZE,
+                actual: bytes.len(),
+            }
         );
 
         Ok(Self {

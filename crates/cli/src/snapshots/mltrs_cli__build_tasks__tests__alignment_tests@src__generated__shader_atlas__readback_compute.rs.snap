@@ -11,11 +11,12 @@ use std::ffi::CString;
 use std::io::Cursor;
 
 use ash::util::read_spv;
+use eros::IntoUnion as _;
 use facet::Facet;
 use serde::Serialize;
 
 #[allow(unused_imports)]
-use crate::renderer::gpu_read::GPURead;
+use crate::renderer::gpu_read::{GPURead, GpuByteLengthMismatch, GpuReadErrors, InvalidGpuEnumTag};
 use crate::renderer::render_graph::GPUWrite;
 use crate::renderer::*;
 use crate::shaders::atlas::{ComputeShaderAtlasEntry, PrecompiledShader};
@@ -121,20 +122,29 @@ pub struct Resources<'a> {
 impl GPURead for ReadbackTag {
     const GPU_SIZE: usize = 4;
 
-    fn read_gpu(bytes: &[u8]) -> anyhow::Result<Self> {
+    fn read_gpu(bytes: &[u8]) -> eros::Result<Self, GpuReadErrors> {
         let tag = <u32 as GPURead>::read_gpu(bytes)?;
 
-        Self::try_from(tag).map_err(|tag| anyhow::anyhow!("invalid ReadbackTag tag: {tag}"))
+        Self::try_from(tag)
+            .map_err(|tag| InvalidGpuEnumTag {
+                type_name: "ReadbackTag",
+                tag: i128::from(tag),
+            })
+            .union()
     }
 }
 
 impl GPURead for ReadbackOutput {
     const GPU_SIZE: usize = 160;
 
-    fn read_gpu(bytes: &[u8]) -> anyhow::Result<Self> {
-        anyhow::ensure!(
+    fn read_gpu(bytes: &[u8]) -> eros::Result<Self, GpuReadErrors> {
+        eros::ensure!(
             bytes.len() == Self::GPU_SIZE,
-            "invalid GPU readback byte length for ReadbackOutput"
+            GpuByteLengthMismatch {
+                type_name: "ReadbackOutput",
+                expected: Self::GPU_SIZE,
+                actual: bytes.len(),
+            }
         );
 
         Ok(Self {
@@ -153,10 +163,14 @@ impl GPURead for ReadbackOutput {
 impl GPURead for ReadbackInner {
     const GPU_SIZE: usize = 16;
 
-    fn read_gpu(bytes: &[u8]) -> anyhow::Result<Self> {
-        anyhow::ensure!(
+    fn read_gpu(bytes: &[u8]) -> eros::Result<Self, GpuReadErrors> {
+        eros::ensure!(
             bytes.len() == Self::GPU_SIZE,
-            "invalid GPU readback byte length for ReadbackInner"
+            GpuByteLengthMismatch {
+                type_name: "ReadbackInner",
+                expected: Self::GPU_SIZE,
+                actual: bytes.len(),
+            }
         );
 
         Ok(Self {

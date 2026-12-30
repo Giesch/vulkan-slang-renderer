@@ -4,6 +4,8 @@ use ash::vk;
 
 use crate::shaders::atlas::{ComputeShaderAtlasEntry, ShaderAtlasEntry};
 
+#[cfg(debug_assertions)]
+use super::error::InvalidShaderInterface;
 use super::gpu_write::PushConstantBlock;
 use super::{
     ComputeShaderPipelineLayout, RawUniformBufferHandle, ShaderPipelineLayout,
@@ -349,34 +351,28 @@ impl<K: GraphicsDrawCall, P> PipelineConfig<'_, K, P> {
     /// Debug-only check of the shader's vertex entry point against the
     /// draw-call kind. Runs before any GPU allocation, so a rejected config
     /// leaks nothing.
-    pub(super) fn validate_shader_interface(&self) -> anyhow::Result<()> {
+    pub(super) fn validate_shader_interface(&self) -> Result<(), InvalidShaderInterface> {
         let shader_name = self.shader.source_file_name();
         let vertex_entry_point = &self.shader.reflection_json().vertex_entry_point;
 
         let struct_parameters = vertex_entry_point.struct_parameter_names();
-        anyhow::ensure!(
-            struct_parameters.is_empty(),
-            "pipeline for {shader_name}: vertex entry point '{}' takes the varying struct \
-             parameter(s) {struct_parameters:?}; vertex input structs are not supported. \
-             Accept `uint vertexId : SV_VertexID` and pull vertices through an \
-             `mltrs::ImmutableAddr<T>`, `mltrs::ReadAddr<T>`, or `mltrs::Addr<T>` binding",
-            vertex_entry_point.entry_point_name,
-        );
+        if !struct_parameters.is_empty() {
+            return Err(InvalidShaderInterface::VertexStructParameters {
+                shader: shader_name.to_owned(),
+                entry_point: vertex_entry_point.entry_point_name.clone(),
+                parameters: struct_parameters.into_iter().map(str::to_owned).collect(),
+            });
+        }
 
         let declares_draw_index = vertex_entry_point.declares_draw_index();
-        anyhow::ensure!(
-            declares_draw_index == K::DECLARES_DRAW_INDEX,
-            "pipeline for {shader_name} was built as {}, but its vertex entry point '{}' {} \
-             SV_DrawIndex; codegen chooses the draw-call kind from reflection, so the \
-             bindings are stale; regenerate them with `mltrs shaders compile`",
-            std::any::type_name::<K>(),
-            vertex_entry_point.entry_point_name,
-            if declares_draw_index {
-                "reads"
-            } else {
-                "does not read"
-            },
-        );
+        if declares_draw_index != K::DECLARES_DRAW_INDEX {
+            return Err(InvalidShaderInterface::DrawCallKindMismatch {
+                shader: shader_name.to_owned(),
+                draw_call_kind: std::any::type_name::<K>(),
+                entry_point: vertex_entry_point.entry_point_name.clone(),
+                declares_draw_index,
+            });
+        }
 
         Ok(())
     }
@@ -568,10 +564,22 @@ mod tests {
         reflection
     }
 
-    fn error_of<K: GraphicsDrawCall, P>(config: &PipelineConfig<'_, K, P>) -> String {
-        match config.validate_shader_interface() {
-            Ok(()) => panic!("the config was accepted"),
-            Err(err) => err.to_string(),
+    fn error_of<K: GraphicsDrawCall, P>(
+        config: &PipelineConfig<'_, K, P>,
+    ) -> InvalidShaderInterface {
+        config
+            .validate_shader_interface()
+            .expect_err("the config was accepted")
+    }
+
+    fn draw_call_kind_mismatch<K>(declares_draw_index: bool) -> InvalidShaderInterface {
+        let reflection = vertex_pulling();
+
+        InvalidShaderInterface::DrawCallKindMismatch {
+            shader: reflection.source_file_name,
+            draw_call_kind: std::any::type_name::<K>(),
+            entry_point: reflection.vertex_entry_point.entry_point_name,
+            declares_draw_index,
         }
     }
 
@@ -591,26 +599,43 @@ mod tests {
 
     #[test]
     fn a_graphics_config_for_a_draw_index_shader_is_rejected() {
-        let err = error_of(&config::<Graphics>(&draw_index_reading()));
+        let error = error_of(&config::<Graphics>(&draw_index_reading()));
+        assert_eq!(error, draw_call_kind_mismatch::<Graphics>(true));
+
+        let err = error.to_string();
         assert!(err.contains("reads SV_DrawIndex"), "{err}");
         assert!(err.contains("mltrs shaders compile"), "{err}");
     }
 
     #[test]
     fn a_graphics_indirect_config_for_a_vertex_id_shader_is_rejected() {
-        let err = error_of(&config::<GraphicsIndirect>(&vertex_pulling()));
+        let error = error_of(&config::<GraphicsIndirect>(&vertex_pulling()));
+        assert_eq!(error, draw_call_kind_mismatch::<GraphicsIndirect>(false));
+
+        let err = error.to_string();
         assert!(err.contains("does not read SV_DrawIndex"), "{err}");
         assert!(err.contains("mltrs shaders compile"), "{err}");
     }
 
     #[test]
     fn a_vertex_struct_input_is_rejected_for_either_kind() {
-        let err = error_of(&config::<Graphics>(&vertex_struct_input()));
+        let reflection = vertex_struct_input();
+        let expected = InvalidShaderInterface::VertexStructParameters {
+            shader: reflection.source_file_name.clone(),
+            entry_point: reflection.vertex_entry_point.entry_point_name.clone(),
+            parameters: vec!["fragVertex".to_string()],
+        };
+
+        let error = error_of(&config::<Graphics>(&reflection));
+        assert_eq!(error, expected);
+
+        let err = error.to_string();
         assert!(err.contains("fragVertex"), "{err}");
         assert!(err.contains("SV_VertexID"), "{err}");
         assert!(err.contains("mltrs::ImmutableAddr<T>"), "{err}");
 
-        let indirect = config::<GraphicsIndirect>(&vertex_struct_input());
-        assert!(error_of(&indirect).contains("vertex input structs"));
+        let indirect_error = error_of(&config::<GraphicsIndirect>(&reflection));
+        assert_eq!(indirect_error, expected);
+        assert!(err.contains("vertex input structs"), "{err}");
     }
 }

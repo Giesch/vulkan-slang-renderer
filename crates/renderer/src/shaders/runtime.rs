@@ -4,10 +4,24 @@
 
 use std::ffi::CString;
 
+use eros::IntoUnion;
+
 use crate::renderer::LayoutDescription;
 
 use super::atlas::{PrecompiledShader, PrecompiledShaders, ShaderAtlasEntry};
 use super::json::{ReflectedPipelineLayout, ReflectionJson, layout_bindings_from_pipeline_layout};
+
+/// A precompiled shader stage could not be decoded.
+#[derive(Debug, thiserror::Error)]
+#[error("{stage} SPIR-V is not a valid module: {source}")]
+pub struct InvalidSpirv {
+    pub stage: &'static str,
+    #[source]
+    pub source: std::io::Error,
+}
+
+/// Failures decoding runtime shader reflection and stage modules.
+pub type RuntimeShaderErrors = (serde_json::Error, InvalidSpirv);
 
 pub struct RuntimeShader {
     reflection: ReflectionJson,
@@ -23,21 +37,21 @@ impl RuntimeShader {
         reflection_json: &str,
         vertex_spv: &[u8],
         fragment_spv: &[u8],
-    ) -> anyhow::Result<Self> {
-        let reflection: ReflectionJson = serde_json::from_str(reflection_json)?;
+    ) -> eros::Result<Self, RuntimeShaderErrors> {
+        let reflection: ReflectionJson = serde_json::from_str(reflection_json).union()?;
 
         Ok(Self {
-            vertex_spv: read_spv(vertex_spv, "vertex")?,
-            fragment_spv: read_spv(fragment_spv, "fragment")?,
+            vertex_spv: read_spv(vertex_spv, "vertex").union()?,
+            fragment_spv: read_spv(fragment_spv, "fragment").union()?,
             reflection,
         })
     }
 }
 
-fn read_spv(bytes: &[u8], stage: &str) -> anyhow::Result<Vec<u32>> {
+fn read_spv(bytes: &[u8], stage: &'static str) -> Result<Vec<u32>, InvalidSpirv> {
     let mut cursor = std::io::Cursor::new(bytes);
-    ash::util::read_spv(&mut cursor)
-        .map_err(|err| anyhow::anyhow!("{stage} SPIR-V is not a valid module: {err}"))
+
+    ash::util::read_spv(&mut cursor).map_err(|source| InvalidSpirv { stage, source })
 }
 
 impl ShaderAtlasEntry for RuntimeShader {

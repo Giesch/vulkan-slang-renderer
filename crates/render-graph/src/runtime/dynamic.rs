@@ -6,7 +6,10 @@
 //! packed bytes. It lowers through the same `LowerCtx` and validates under
 //! the same rules as a typed node.
 
+use eros::IntoUnion;
+
 use crate::commands::PendingDrawCommand;
+use crate::error::{PlanErrors, UniformSizeMismatch};
 
 use super::lower::{LowerCtx, LowerDrawCall, UniformInput};
 use super::{
@@ -155,18 +158,19 @@ impl GraphNode for DynDrawNode {
         )
     }
 
-    fn plan(&self, frame_data: &Self::Frame, cx: &mut PlanCtx<'_>) -> anyhow::Result<()> {
-        anyhow::ensure!(
+    fn plan(&self, frame_data: &Self::Frame, cx: &mut PlanCtx<'_>) -> eros::Result<(), PlanErrors> {
+        eros::ensure!(
             frame_data.len() == self.gpu_size as usize,
-            "render graph: uniform buffer slot {} received {} bytes; its parameter block is {} bytes",
-            self.uniform_index,
-            frame_data.len(),
-            self.gpu_size,
+            UniformSizeMismatch {
+                slot: self.uniform_index,
+                received: frame_data.len(),
+                expected: self.gpu_size,
+            }
         );
         cx.stage_uniform_bytes(self.uniform_index, frame_data);
 
         let pipeline_index = self.pipeline_index;
-        let draw_call = cx.draw_call(self.call)?;
+        let draw_call = cx.draw_call(self.call).union()?;
         cx.draws.push(PendingDrawCommand {
             pipeline_index,
             draw_call,

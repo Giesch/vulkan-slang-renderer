@@ -7,13 +7,13 @@ import "{{ import.path }}" as {{ import.stage }}_bytes : List(U8)
 {%- for definition in struct_types %}
 {{ definition.block() }}
 {% endfor %}
-    reflection : ShaderReflection.{{ reflection_kind }}
-    reflection = {{ reflection }}
-{%- if !stages.is_empty() %}
+    reflection : ShaderReflection.{{ reflection.roc_type }}
+    reflection = {{ reflection.value }}
+{%- if !stage_imports.is_empty() %}
 
     stages = {
-{%- for stage in stages %}
-        {{ stage }}: {{ stage }}_bytes,
+{%- for import in stage_imports %}
+        {{ import.stage }}: {{ import.stage }}_bytes,
 {%- endfor %}
     }
 {%- endif %}

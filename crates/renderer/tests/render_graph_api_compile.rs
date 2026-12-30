@@ -435,7 +435,7 @@ fn generate(fixture: &Path) {
         std::fs::write(source_dir.join(file_name), content).unwrap();
     }
 
-    write_precompiled_shaders(Config {
+    write_precompiled_shaders(&Config {
         generate_rust_source: true,
         rust_source_dir: fixture.join("src"),
         shaders_source_dir: source_dir,

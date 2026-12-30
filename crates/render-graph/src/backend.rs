@@ -1,5 +1,7 @@
 //! Narrow backend contracts used by graph planning.
 
+use crate::error::GraphFrameErrors;
+
 /// Logical storage image format.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GraphFormat {
@@ -17,13 +19,20 @@ pub struct PhysicalImage {
 /// Allocates, clears and aliases physical graph textures.
 /// Partial failures retain the backend's existing registered-resource policy.
 pub trait PreparationBackend: BackendTypes {
+    /// The backend's own failure (allocation, clear, alias), which the graph
+    /// cannot name. It becomes the last member of
+    /// [`PrepareErrors`](crate::error::PrepareErrors). A backend that only has
+    /// an opaque failure can use [`eros::ErrorUnionAdapter`] (an adapted `AnyError` union).
+    type PrepareError: eros::SendSyncError;
+
     fn max_image_dimension_2d(&self) -> u32;
+
     fn prepare_image(
         &mut self,
         width: u32,
         height: u32,
         format: GraphFormat,
-    ) -> anyhow::Result<(PhysicalImage, Self::Resource)>;
+    ) -> Result<(PhysicalImage, Self::Resource), Self::PrepareError>;
 }
 
 /// Which backend buffer address a graph binding requires.
@@ -76,10 +85,19 @@ pub trait FrameLookup: BindingLookup {
 /// validate every staged destination against backend-owned liveness, logical byte
 /// capacity, mapping, and upload access metadata. Safe public slot constructors
 /// do not prove those properties.
+///
+/// The graph's own per-frame errors never reach `submit`: `execute` converts
+/// them straight into [`Self::Error`].
 pub trait FrameBackend: Sized {
     type Backend: BackendTypes;
-    type Error: From<anyhow::Error>;
+    /// Error returned by
+    /// [`PreparedRenderGraph::execute`](crate::PreparedRenderGraph::execute):
+    /// backend wait/validation/submission/presentation failures (as is) and the
+    /// graph's per-frame errors (converted via `From`).
+    type Error: eros::SendSyncError + From<eros::ErrorUnion<GraphFrameErrors>>;
+
     fn lookup(&self) -> &dyn FrameLookup;
+
     fn submit(
         self,
         batch: crate::commands::CommandBatch,

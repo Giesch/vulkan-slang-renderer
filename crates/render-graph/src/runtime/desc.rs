@@ -67,6 +67,18 @@ pub(crate) enum BufferKind {
     Index,
 }
 
+impl BufferKind {
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::GpuUpdatedFlight => "GpuUpdatedFlight",
+            Self::Singleton => "Singleton",
+            Self::Immutable => "Immutable",
+            Self::Storage => "Storage",
+            Self::Index => "Index",
+        }
+    }
+}
+
 #[derive(Debug)]
 pub(crate) struct ImportDecl {
     pub(crate) name: String,

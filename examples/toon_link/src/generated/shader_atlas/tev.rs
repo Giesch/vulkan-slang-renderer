@@ -2,11 +2,12 @@
 
 //! shared types from slang module: tev.slang
 
+use eros::IntoUnion as _;
 use facet::Facet;
 use serde::Serialize;
 
 #[allow(unused_imports)]
-use mltrs::renderer::gpu_read::GPURead;
+use mltrs::renderer::gpu_read::{GPURead, GpuByteLengthMismatch, GpuReadErrors, InvalidGpuEnumTag};
 #[allow(unused_imports)]
 use mltrs::renderer::render_graph::GPUWrite;
 
@@ -216,30 +217,44 @@ const _: () = assert!(std::mem::size_of::<[glam::Vec4; 2]>() == 32);
 impl GPURead for GXCompare {
     const GPU_SIZE: usize = 4;
 
-    fn read_gpu(bytes: &[u8]) -> anyhow::Result<Self> {
+    fn read_gpu(bytes: &[u8]) -> eros::Result<Self, GpuReadErrors> {
         let tag = <u32 as GPURead>::read_gpu(bytes)?;
 
-        Self::try_from(tag).map_err(|tag| anyhow::anyhow!("invalid GXCompare tag: {tag}"))
+        Self::try_from(tag)
+            .map_err(|tag| InvalidGpuEnumTag {
+                type_name: "GXCompare",
+                tag: i128::from(tag),
+            })
+            .union()
     }
 }
 
 impl GPURead for GXAlphaOp {
     const GPU_SIZE: usize = 4;
 
-    fn read_gpu(bytes: &[u8]) -> anyhow::Result<Self> {
+    fn read_gpu(bytes: &[u8]) -> eros::Result<Self, GpuReadErrors> {
         let tag = <u32 as GPURead>::read_gpu(bytes)?;
 
-        Self::try_from(tag).map_err(|tag| anyhow::anyhow!("invalid GXAlphaOp tag: {tag}"))
+        Self::try_from(tag)
+            .map_err(|tag| InvalidGpuEnumTag {
+                type_name: "GXAlphaOp",
+                tag: i128::from(tag),
+            })
+            .union()
     }
 }
 
 impl GPURead for GXAlphaCompare {
     const GPU_SIZE: usize = 20;
 
-    fn read_gpu(bytes: &[u8]) -> anyhow::Result<Self> {
-        anyhow::ensure!(
+    fn read_gpu(bytes: &[u8]) -> eros::Result<Self, GpuReadErrors> {
+        eros::ensure!(
             bytes.len() == Self::GPU_SIZE,
-            "invalid GPU readback byte length for GXAlphaCompare"
+            GpuByteLengthMismatch {
+                type_name: "GXAlphaCompare",
+                expected: Self::GPU_SIZE,
+                actual: bytes.len(),
+            }
         );
 
         Ok(Self {
@@ -255,10 +270,14 @@ impl GPURead for GXAlphaCompare {
 impl GPURead for TevParams {
     const GPU_SIZE: usize = 1264;
 
-    fn read_gpu(bytes: &[u8]) -> anyhow::Result<Self> {
-        anyhow::ensure!(
+    fn read_gpu(bytes: &[u8]) -> eros::Result<Self, GpuReadErrors> {
+        eros::ensure!(
             bytes.len() == Self::GPU_SIZE,
-            "invalid GPU readback byte length for TevParams"
+            GpuByteLengthMismatch {
+                type_name: "TevParams",
+                expected: Self::GPU_SIZE,
+                actual: bytes.len(),
+            }
         );
 
         Ok(Self {
@@ -285,10 +304,14 @@ impl GPURead for TevParams {
 impl GPURead for GXTevColorOverride {
     const GPU_SIZE: usize = 64;
 
-    fn read_gpu(bytes: &[u8]) -> anyhow::Result<Self> {
-        anyhow::ensure!(
+    fn read_gpu(bytes: &[u8]) -> eros::Result<Self, GpuReadErrors> {
+        eros::ensure!(
             bytes.len() == Self::GPU_SIZE,
-            "invalid GPU readback byte length for GXTevColorOverride"
+            GpuByteLengthMismatch {
+                type_name: "GXTevColorOverride",
+                expected: Self::GPU_SIZE,
+                actual: bytes.len(),
+            }
         );
 
         Ok(Self {
@@ -304,10 +327,14 @@ impl GPURead for GXTevColorOverride {
 impl GPURead for GXLights {
     const GPU_SIZE: usize = 64;
 
-    fn read_gpu(bytes: &[u8]) -> anyhow::Result<Self> {
-        anyhow::ensure!(
+    fn read_gpu(bytes: &[u8]) -> eros::Result<Self, GpuReadErrors> {
+        eros::ensure!(
             bytes.len() == Self::GPU_SIZE,
-            "invalid GPU readback byte length for GXLights"
+            GpuByteLengthMismatch {
+                type_name: "GXLights",
+                expected: Self::GPU_SIZE,
+                actual: bytes.len(),
+            }
         );
 
         Ok(Self {
