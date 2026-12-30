@@ -91,6 +91,9 @@ impl Outcome {
 fn run_check(options: &Options, stdout: Stdio, stderr: Stdio) -> io::Result<Outcome> {
     let mut command = Command::new(&options.command[0]);
     command.args(&options.command[1..]);
+    // rustup sets RUSTUP_TOOLCHAIN to this script's nightly,
+    // but the check must use the repo's toolchain.
+    command.env_remove("RUSTUP_TOOLCHAIN");
     let output = if options.verbose {
         command.stdout(stdout).stderr(stderr);
         None
@@ -226,6 +229,15 @@ mod tests {
             assert!(!options.verbose);
             assert_eq!(options.command, ["echo", "--verbose"]);
         }
+    }
+
+    #[test]
+    fn check_does_not_inherit_the_script_toolchain() {
+        assert!(std::env::var_os("RUSTUP_TOOLCHAIN").is_some());
+        assert_eq!(
+            check(&["--verbose"], "echo ${RUSTUP_TOOLCHAIN-unset}"),
+            (0, b"unset\n".to_vec(), vec![])
+        );
     }
 
     #[test]

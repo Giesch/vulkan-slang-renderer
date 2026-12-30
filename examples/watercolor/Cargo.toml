@@ -2,6 +2,7 @@
 name = "watercolor"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 publish = false
 default-run = "watercolor"
 

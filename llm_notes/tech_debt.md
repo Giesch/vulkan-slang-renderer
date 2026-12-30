@@ -27,8 +27,8 @@ Each entry states what's wrong, why it's tolerable today, and what "done" means.
 > [`archived/tech_debt.md`](archived/tech_debt.md). Original entry numbers are
 > preserved in both files so cross-references from other notes stay valid.
 
-- **1.** [Vulkan objects leak when an init function fails partway](#1-vulkan-objects-leak-when-an-init-function-fails-partway) — **open, scope changed**: old vertex/mesh repro superseded; pipeline, index/texture upload, and hot-reload module leaks remain
-- **2.** [Dangling pipeline when a hot reload's `create_graphics_pipeline` fails](#2-dangling-pipeline-when-a-hot-reloads-create_graphics_pipeline-fails) — **open correctness bug**: graphics and compute reload swap layouts and retire handles before creation succeeds (debug builds only)
+- **1.** [Vulkan objects leak when an init function fails partway](#1-vulkan-objects-leak-when-an-init-function-fails-partway) — **partially resolved**: pipeline, layout, hot-reload shader module, and bindless-heap creation now use `std::mem::DropGuard`; renderer startup, swapchain resize, buffer/index/texture uploads, and picking setup leaks remain
+- **2.** [Dangling pipeline when a hot reload's `create_graphics_pipeline` fails](#2-dangling-pipeline-when-a-hot-reloads-create_graphics_pipeline-fails--done) — **done**: graphics and compute hot reload build replacement pipelines before swapping layouts and retiring old handles
 - **4.** [Duplicate struct names across shared slang modules resolve by silent last-write-wins](#4-duplicate-struct-names-across-shared-slang-modules-resolve-by-silent-last-write-wins) — **open, broader scope**: bare-name overwrite covers structs and enums across namespaces and collapsed Rust module owners
 - **5.** [Validation and fault injection cannot run in release builds](#5-validation-and-fault-injection-cannot-run-in-release-builds) — **open, expanded scope**: release sweeps must also propagate profile and validation into the nested GPU readback fixture
 - **6.** [Fresh-environment builds: friction log from the workspace-migration session](#6-fresh-environment-builds-friction-log-from-the-workspace-migration-session) — **partially resolved**: vendored `shader-slang` superseded local Slang CMake/env setup; Linux/`cargo-insta` onboarding and remeasured disk policy remain (timing tracked in §12)
@@ -48,18 +48,40 @@ Each entry states what's wrong, why it's tolerable today, and what "done" means.
 
 ## 1. Vulkan objects leak when an init function fails partway
 
-> **Current status (`main` `a5c9fa3`): Open, scope changed.** Debug interface
-> checks in `init_pipeline` and vertex pulling retired the old `vertex_config`
-> and combined `create_mesh` repros, but partial-failure cleanup is still missing
-> across pipeline/pool setup
-> ([`renderer.rs:1589-1668`](../crates/renderer/src/renderer.rs#L1589-L1668)),
-> index/texture uploads including VMA pairs
-> ([`renderer.rs:4425-4454`](../crates/renderer/src/renderer.rs#L4425-L4454)),
-> and hot-reload shader modules (contradicting "hot reload unaffected" below;
-> [`renderer.rs:4339-4347`](../crates/renderer/src/renderer.rs#L4339-L4347)).
-> Guards must cover nested helpers as well as outer constructors, and
-> `headless-sweep.sh` checks normal teardown rather than forced mid-init
-> failures. Historical note follows.
+> **Current status: Partially resolved.** Debug interface checks in
+> `init_pipeline` and vertex pulling retired the old `vertex_config` and
+> combined `create_mesh` repros, and pipeline, layout, hot-reload, and
+> bindless-heap creation are now guarded with `std::mem::DropGuard` (MSRV
+> 1.100) using disjoint field borrows (`let device = &self.device;`) and shared
+> teardown helpers (`destroy_pipeline_layout_objects`,
+> `destroy_descriptor_set_layouts`, `destroy_created_pipelines` in
+> [`renderer.rs`](../crates/renderer/src/renderer.rs)): `init_pipeline`,
+> `create_compute_pipeline`, and `create_picking_pipeline` guard
+> `pipeline_layout`, `pipeline`, and `descriptor_pool`;
+> `create_graphics_pipeline` and `create_compute_vk_pipeline` guard temporary
+> `vk::ShaderModule`s and destroy any non-null pipelines returned from a failed
+> batch create (so failed hot reloads no longer leak modules or candidate
+> layouts); `VkCreate::vk_create` on `ReflectedPipelineLayout` guards its
+> `descriptor_set_layouts` vector, and `ShaderPipelineLayout` /
+> `ComputeShaderPipelineLayout` validate `single_push_constant_range` before
+> calling `vk_create`; and `DescriptorHeap::new`
+> ([`descriptor_heap.rs`](../crates/renderer/src/renderer/descriptor_heap.rs))
+> guards `layout` and `pool`. Non-GPU stub-device tests in
+> [`failure_cleanup_tests.rs`](../crates/renderer/src/renderer/failure_cleanup_tests.rs)
+> verify partial-failure cleanup for those paths. Partial-failure cleanup still
+> remains open across `Renderer::init` and its swapchain/sync/resolve/MSAA/depth
+> helpers, `Renderer::recreate_swapchain` and `PickingResources::recreate_images`
+> (which also destroy old handles up front before rebuilding), texture
+> creation/upload helpers (`upload_texture_levels`, `create_texture_from_levels`,
+> `create_storage_texture`, `storage_texture_as_sampled`,
+> `write_storage_texture`), ringed/index buffer helpers
+> (`create_uniform_buffer_sized`, `create_storage_buffers_per_frame`,
+> `upload_index_buffer`), `PickingResources::init` and picking helpers
+> ([`picking.rs`](../crates/renderer/src/renderer/picking.rs)), and single-time
+> command buffers skipped on error. `headless-sweep.sh` checks normal teardown
+> rather than forced mid-init failures, so extend `failure_cleanup_tests.rs`
+> (plus allocator-backed coverage) as remaining sites are guarded. Historical
+> note follows.
 
 **The problem.** The `create_*` / `init_*` family creates Vulkan objects one at
 a time with `?` between the steps. Any error after the first successful
@@ -128,60 +150,39 @@ non-vacuous by skipping a `destroy_image_view` and watching
 `VUID-vkDestroyDevice-device-05137` appear (`build_reproducibility.md` §7.2/§7.4).
 Only the forcing-a-failure-at-each-`?` half is still manual.
 
-## 2. Dangling pipeline when a hot reload's `create_graphics_pipeline` fails
+## 2. Dangling pipeline when a hot reload's `create_graphics_pipeline` fails — **done**
 
-> **Current status (`main` `a5c9fa3`): Still open, broader than graphics.** Both
-> graphics
-> ([`renderer.rs:3043-3085`](../crates/renderer/src/renderer.rs#L3043-L3085)) and
-> compute
-> ([`renderer.rs:3092-3159`](../crates/renderer/src/renderer.rs#L3092-L3159))
-> hot reload swap in the new layout and retire live handles onto `old_pipelines`
-> before pipeline creation succeeds. Contrary to the log-and-continue account
-> below, creation errors propagate as `DrawError` and exit `run_loop`
-> ([`app.rs:57-59`](../crates/mltrs/src/app.rs#L57-L59)), risking double
-> destruction at teardown or stale-handle/wrong-layout draws if rendering
-> continues. Build against the candidate layout, release failed modules/layouts,
-> and commit atomically without aborting the frame. Historical note follows.
+Fixed. Both graphics (`try_shader_recompile`) and compute
+(`try_compute_shader_recompile`) hot reload previously swapped in the candidate
+layout and queued the active `vk::Pipeline` on `old_pipelines` before pipeline
+creation succeeded. A failed rebuild propagated out as a `DrawError` and left
+the live pipeline slot paired with a replaced layout and a handle already
+queued for deferred destruction, risking double destruction at teardown or
+use-after-free if rendering continued.
 
-**Not debt — an actual correctness bug**, found while surveying §1 and kept
-here so it isn't lost. Unlike §1 this one is use-after-free, not a leak: the
-renderer keeps drawing with a `vk::Pipeline` it has already queued for
-destruction.
+Both reload paths now build the candidate layout and replacement `vk::Pipeline`
+first, and only swap them in and queue the previous pipeline and layouts for
+deferred destruction once creation succeeds. If shader compilation, shader
+module creation, or pipeline creation fails, the reload logs the error and
+returns `Ok(())` so the existing pipeline stays untouched and rendering
+continues. When failure happens after `create_from_atlas` succeeds, the unused
+candidate pipeline layout and descriptor set layouts are destroyed immediately,
+and both `create_graphics_pipeline` and the shared `create_compute_vk_pipeline`
+destroy their temporary shader modules on the error path. Partial failures
+inside `VkCreate::vk_create` itself (creating some descriptor set layouts or
+the pipeline layout before a later step fails) are also guarded with
+`std::mem::DropGuard` and covered by
+[`failure_cleanup_tests.rs`](../crates/renderer/src/renderer/failure_cleanup_tests.rs),
+so failed reloads no longer leak layouts either.
 
-**The problem.** In `try_shader_recompile` (`src/renderer.rs:2638-2668`) the
-old pipeline handle is retired *before* its replacement exists:
+Verified by temporarily forcing the rebuild to fail in `try_shader_recompile`
+and touching `basic_triangle`'s shader under lavapipe with `VKR_SWEEP=1`: the
+reload logged its error, frames kept presenting, and teardown exited 0 with no
+validation messages.
 
-```rust
-self.old_pipelines.push((                     // :2648 — queued for destruction
-    self.total_frames,
-    render_pipeline_mut.pipeline,             // vk::Pipeline is Copy — the field still holds it
-    tmp_pipeline_layout.pipeline_layout,
-    descriptor_set_layouts,
-));
-// ...
-render_pipeline_mut.pipeline = create_graphics_pipeline(/* ... */)?;   // :2659 — may fail
-```
-
-If that `?` returns `Err`, the assignment never happens, so
-`render_pipeline_mut.pipeline` still holds the handle now sitting in
-`old_pipelines`. A few frames later the deferred cleanup destroys it and the
-renderer draws with a dead pipeline.
-
-**Why it hasn't bitten.** Debug builds only (hot reload is
-`#[cfg(debug_assertions)]`), and hard to reach: shader compile errors return
-early at `:2632`, so you need a shader that compiles cleanly but that Vulkan
-then refuses to build a pipeline from. It is also silent when it does happen —
-the failed reload logs an error and the corruption shows up frames later as a
-GPU hang or garbage output, with no obvious link back to the reload.
-
-**Fix.** Build the new pipeline first; only retire the old handle once the new
-one succeeds. That ordering also makes the reload atomic — a failed recompile
-leaves the previous pipeline intact and drawing, which is the behavior you want
-from hot reload anyway.
-
-**Done means.** A forced `create_graphics_pipeline` failure during reload
-leaves the old pipeline live and rendering, with no validation complaints and
-no entry orphaned in `old_pipelines`.
+Hot reload is now a runtime setting (`RendererConfig::shader_hot_reload`,
+`VKR_SHADER_HOT_RELOAD`) rather than debug-only, making safe failure recovery
+important outside debug builds as well.
 
 ## 4. Duplicate struct names across shared slang modules resolve by silent last-write-wins
 
@@ -278,13 +279,22 @@ and calls `reflect_shared_module_types` directly.
 
 ## 5. Validation and fault injection cannot run in release builds
 
-> **Current status (`main` `a5c9fa3`): Still open, scope expanded.** Renderer
-> validation layers/messenger and `viewport_width` fault injection remain gated
-> on `cfg!(debug_assertions)`, and `headless-sweep.sh` still builds dev binaries
-> ([`renderer.rs:95`](../crates/renderer/src/renderer.rs#L95),
-> [`1778-1782`](../crates/renderer/src/renderer.rs#L1778-L1782); now with two
-> debug/release `create_from_atlas` pairs and a `just release` recipe). In
-> addition, full sweeps now run `gpu_readback`
+> **Current status: Still open, scope changed.** Renderer validation
+> layers/messenger (`ENABLE_VALIDATION`) and `viewport_width` fault injection in
+> [`renderer.rs`](../crates/renderer/src/renderer.rs) remain gated on
+> `cfg!(debug_assertions)`, and `headless-sweep.sh` still builds dev binaries
+> (alongside the `just release` recipe and the prebuilt release `roc-platform`
+> host). The old debug/release `create_from_atlas` split is gone: shader hot
+> reload is now a runtime setting (`RendererConfig::shader_hot_reload` /
+> `VKR_SHADER_HOT_RELOAD`), so `VKR_SHADER_HOT_RELOAD=0` can exercise
+> precompiled SPIR-V in debug builds and `EnvConfig::shader_hot_reload` /
+> `resolve_shader_hot_reload`
+> ([`env_config.rs`](../crates/renderer/src/env_config.rs)) establishes the
+> `optional_flag` pattern a runtime `VKR_VALIDATION` switch can follow. Other
+> `cfg!(debug_assertions)` divergences still remain in release
+> (`Game::shader_hot_reload` default, `enable_egui`, shader-`println` device
+> features, and the setup checks in §24). In addition, full sweeps now run
+> `gpu_readback`
 > ([`scripts/headless-sweep.sh:211-223`](../scripts/headless-sweep.sh#L211-L223)),
 > which spawns a nested dev `cargo run` whose fixture explicitly rejects release
 > builds
@@ -530,13 +540,18 @@ cross-module import, BDA pointers, enums.
 
 ## 12. The sweep's fixed timeout fails the two pipeline-heaviest examples on a GPU-less box
 
-> **Current status (`main` `a5c9fa3`): Still open; remeasure after `watercolor`'s
-> graph migration.** `headless-sweep.sh` keeps fixed 10s/5s budgets, labels any
-> `143 | 137` exit `FAIL(no clean teardown)`
+> **Current status (`main` `a5c9fa3`, updated for runtime hot reload): Still
+> open; remeasure after `watercolor`'s graph migration.** `headless-sweep.sh`
+> keeps fixed 10s/5s budgets, labels any `143 | 137` exit
+> `FAIL(no clean teardown)`
 > ([`scripts/headless-sweep.sh:300-317`](../scripts/headless-sweep.sh#L300-L317)),
 > and pins `VK_ICD_FILENAMES` to lavapipe on every host
 > ([`scripts/headless-sweep.sh:40-54`](../scripts/headless-sweep.sh#L40-L54),
-> ruling out proposal 2's separate GPU budget). `watercolor` now builds 11
+> ruling out proposal 2's separate GPU budget). Shader hot reload is now a
+> runtime setting (`RendererConfig::shader_hot_reload`, defaulting to
+> `cfg!(debug_assertions)`), and because `headless-sweep.sh` does not set
+> `VKR_SHADER_HOT_RELOAD=0`, debug sweeps still slang-compile shaders at startup
+> through `create_from_atlas` unless overridden. `watercolor` now builds 11
 > pipelines rather than 21 parity variants
 > ([`examples/watercolor/src/main.rs:388-490`](../examples/watercolor/src/main.rs#L388-L490)),
 > while `multi_mesh` still builds 17; honest signal diagnostics need explicit
@@ -1249,13 +1264,17 @@ direct-offset packing backed by layout tests.
 
 ## 24. Runtime flag for dev-time bounds and resource validation in prebuilt hosts
 
-> **Current status (`main` `a5c9fa3`): Still open, scope changed.**
-> `validate_indices` already implements the bounds scan
+> **Current status (`main` `a5c9fa3`, updated for runtime config): Still open,
+> scope changed.** `validate_indices` already implements the bounds scan
 > ([`index_buffer.rs:92-122`](../crates/renderer/src/renderer/index_buffer.rs#L92-L122)),
-> but `create_index_buffer` hardcodes `cfg!(debug_assertions)`
-> ([`renderer.rs:1340-1345`](../crates/renderer/src/renderer.rs#L1340-L1345)) and
-> `EnvConfig` lacks a runtime switch for the prebuilt release `roc-platform`
-> host. The `RenderGraphValidate.roc` fallback below does not exist today (Rust
+> but `create_index_buffer` still hardcodes `cfg!(debug_assertions)` (alongside
+> `#[cfg(debug_assertions)]` on `PipelineConfig::validate_shader_interface` in
+> [`renderer.rs`](../crates/renderer/src/renderer.rs)), and `EnvConfig` lacks a
+> runtime dev-validation switch for the prebuilt release `roc-platform` host —
+> though `EnvConfig` ([`env_config.rs`](../crates/renderer/src/env_config.rs))
+> now establishes the `cfg!(debug_assertions)`-defaulted runtime override
+> pattern with `VKR_SHADER_HOT_RELOAD` / `RendererConfig::shader_hot_reload`.
+> The `RenderGraphValidate.roc` fallback below does not exist today (Rust
 > `BasicTriangle` owns the hardcoded `[0, 1, 2]` indices at
 > [`roc-platform/src/game.rs:45-52`](../roc-platform/src/game.rs#L45-L52));
 > verify the runtime flag via a controlled invalid-input fixture until Roc

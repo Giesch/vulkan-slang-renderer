@@ -46,7 +46,7 @@ sdl3_license=$(find "$HOME/.cargo/registry/src" -maxdepth 4 \
 
 # The slang tarball ships a licences tree for slang and every library it
 # bundles. It unpacks into the build script's output directory.
-slang_licenses=$(find "target/$TRIPLE/release/build" -maxdepth 5 \
+slang_licenses=$(find "target/$TRIPLE/release/build" -maxdepth 6 \
     -path "*/slang-static/linux-x86_64/licenses" -type d 2> /dev/null | head -1)
 [ -n "$slang_licenses" ] || fail "no slang licences tree under target/$TRIPLE/release/build (run build.sh first)."
 

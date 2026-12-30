@@ -496,6 +496,26 @@ dup: ret
 dup2: ret
 
 .balign 8
+.globl epoll_create1
+.type epoll_create1, @function
+epoll_create1: ret
+
+.balign 8
+.globl epoll_ctl
+.type epoll_ctl, @function
+epoll_ctl: ret
+
+.balign 8
+.globl epoll_wait
+.type epoll_wait, @function
+epoll_wait: ret
+
+.balign 8
+.globl eventfd
+.type eventfd, @function
+eventfd: ret
+
+.balign 8
 .globl execvp
 .type execvp, @function
 execvp: ret
@@ -841,6 +861,11 @@ inotify_add_watch: ret
 inotify_init1: ret
 
 .balign 8
+.globl inotify_rm_watch
+.type inotify_rm_watch, @function
+inotify_rm_watch: ret
+
+.balign 8
 .globl ioctl
 .type ioctl, @function
 ioctl: ret
@@ -985,6 +1010,11 @@ memset: ret
 .globl mkdir
 .type mkdir, @function
 mkdir: ret
+
+.balign 8
+.globl mkdirat
+.type mkdirat, @function
+mkdirat: ret
 
 .balign 8
 .globl mkfifo
@@ -1529,6 +1559,11 @@ remove: ret
 .globl rename
 .type rename, @function
 rename: ret
+
+.balign 8
+.globl renameat
+.type renameat, @function
+renameat: ret
 
 .balign 8
 .globl rmdir

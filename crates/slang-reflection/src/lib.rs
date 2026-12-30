@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::ffi::CString;
+use std::path::Path;
 
 use eros::{IntoUnion, ReshapeUnion, context};
 use shader_slang as slang;
@@ -239,12 +240,13 @@ pub fn prepare_reflected_shader_with_optimization(
     Ok(reflected_shader)
 }
 
-#[cfg(debug_assertions)]
 pub fn dev_compile_slang_shaders(
     source_file_name: &str,
-    search_path: &std::path::Path,
+    search_path: &Path,
 ) -> eros::Result<ReflectedShader, PrepareShaderErrors> {
-    prepare_reflected_shader(source_file_name, search_path.to_str().unwrap())
+    let search_path = utf8_search_path(search_path).union()?;
+
+    prepare_reflected_shader(source_file_name, search_path)
 }
 
 pub fn prepare_reflected_compute_shader(
@@ -350,12 +352,21 @@ pub fn prepare_reflected_compute_shader_with_optimization(
     })
 }
 
-#[cfg(debug_assertions)]
 pub fn dev_compile_slang_compute_shaders(
     source_file_name: &str,
-    search_path: &std::path::Path,
+    search_path: &Path,
 ) -> eros::Result<ReflectedComputeShader, PrepareShaderErrors> {
-    prepare_reflected_compute_shader(source_file_name, search_path.to_str().unwrap())
+    let search_path = utf8_search_path(search_path).union()?;
+
+    prepare_reflected_compute_shader(source_file_name, search_path)
+}
+
+/// Validates that `search_path` is UTF-8 before opening a Slang session, since
+/// the compiler entry points accept `&str`.
+fn utf8_search_path(search_path: &Path) -> Result<&str, NonUtf8ShaderSearchPath> {
+    search_path.to_str().ok_or_else(|| NonUtf8ShaderSearchPath {
+        path: search_path.to_path_buf(),
+    })
 }
 
 #[context("Reflect shared module types (search path {search_path})")]
@@ -506,6 +517,55 @@ fn compile_shader(
         stage,
         shader_bytecode,
     })
+}
+
+#[cfg(all(test, unix))]
+mod dev_compile_search_path_tests {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    use super::*;
+
+    fn non_utf8_search_path() -> &'static Path {
+        Path::new(OsStr::from_bytes(b"shaders/\xFFsource"))
+    }
+
+    /// Checks that the error formats as a UTF-8 diagnostic mentioning the path
+    /// and narrows to `NonUtf8ShaderSearchPath` with the original bytes intact.
+    fn assert_non_utf8_error(error: eros::ErrorUnion<PrepareShaderErrors>, expected_path: &Path) {
+        let report = format!("{error:#?}");
+        let displayed_path = expected_path.display().to_string();
+        assert!(
+            report.contains("UTF-8") && report.contains(&displayed_path),
+            "{report}"
+        );
+
+        let typed = error
+            .narrow::<NonUtf8ShaderSearchPath, _>()
+            .expect("non-UTF-8 search path must return NonUtf8ShaderSearchPath");
+        assert_eq!(typed.path, expected_path);
+    }
+
+    #[test]
+    fn dev_compile_slang_shaders_rejects_non_utf8_search_path() {
+        let search_path = non_utf8_search_path();
+        let Err(error) = dev_compile_slang_shaders("missing.shader.slang", search_path) else {
+            panic!("non-UTF-8 search path must fail before loading shaders");
+        };
+
+        assert_non_utf8_error(error, search_path);
+    }
+
+    #[test]
+    fn dev_compile_slang_compute_shaders_rejects_non_utf8_search_path() {
+        let search_path = non_utf8_search_path();
+        let Err(error) = dev_compile_slang_compute_shaders("missing.shader.slang", search_path)
+        else {
+            panic!("non-UTF-8 search path must fail before loading compute shaders");
+        };
+
+        assert_non_utf8_error(error, search_path);
+    }
 }
 
 #[cfg(test)]
