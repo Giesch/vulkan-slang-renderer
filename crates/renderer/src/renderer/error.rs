@@ -129,6 +129,35 @@ pub enum InvalidIndices {
 #[error("a uniform buffer needs a nonzero size")]
 pub struct EmptyUniformBuffer;
 
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum InvalidBufferBytes {
+    #[error("a buffer element stride must be nonzero")]
+    ZeroStride,
+    #[error("a storage buffer needs at least one element; vulkan cannot allocate an empty buffer")]
+    Empty,
+    #[error("{bytes} bytes are not a whole number of {element_stride}-byte elements")]
+    PartialElement { bytes: usize, element_stride: u32 },
+    #[error("{count} initial elements do not fit a buffer of {len}")]
+    TooManyInitialElements { count: usize, len: u32 },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum StorageBufferWriteRejected {
+    #[error("storage buffer slot {index} was dropped")]
+    NotLive { index: usize },
+    #[error("{bytes} bytes do not fit in a {capacity}-byte storage buffer")]
+    ExceedsCapacity { bytes: usize, capacity: u64 },
+}
+
+pub type BufferBytesErrors = (
+    InvalidBufferBytes,
+    std::num::TryFromIntError,
+    StorageBufferWriteRejected,
+    vk::Result,
+);
+
+pub type BufferBytesWriteErrors = (InvalidBufferBytes, StorageBufferWriteRejected);
+
 /// Debug builds only: the shader's vertex entry point takes unsupported
 /// struct parameters or does not match the pipeline config's draw-call kind.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -157,6 +186,59 @@ pub enum InvalidShaderInterface {
         entry_point: String,
         /// Whether the entry point reads `SV_DrawIndex`.
         declares_draw_index: bool,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum PipelineResourceRejected {
+    #[error(
+        "pipeline for {shader}: the shader declares {expected} uniform buffer descriptor(s), \
+         but the config supplies {actual} uniform buffer(s)"
+    )]
+    UniformBufferCount {
+        shader: String,
+        expected: usize,
+        actual: usize,
+    },
+    #[error(
+        "pipeline for {shader}: the shader declares {expected} texture descriptor(s), \
+         but the config supplies {actual} texture(s)"
+    )]
+    TextureCount {
+        shader: String,
+        expected: usize,
+        actual: usize,
+    },
+    #[error(
+        "pipeline for {shader}: the shader declares {expected} storage image descriptor(s), \
+         but the config supplies {actual} storage image(s)"
+    )]
+    StorageImageCount {
+        shader: String,
+        expected: usize,
+        actual: usize,
+    },
+    #[error(
+        "pipeline for {shader}: uniform buffer {index} (binding {binding}) holds \
+         {actual} byte(s) in flight frame {frame}, but the shader reads {expected} byte(s)"
+    )]
+    UniformBufferSize {
+        shader: String,
+        index: usize,
+        binding: u32,
+        frame: usize,
+        actual: u64,
+        expected: u64,
+    },
+    #[error(
+        "picking pipeline for {shader}: the config supplies {texture_count} texture(s) \
+         and {storage_image_count} storage image(s), but picking pipelines bind no descriptor \
+         textures or storage images; sample through a bindless Sampler2D.Handle field instead"
+    )]
+    PickingDescriptorImages {
+        shader: String,
+        texture_count: usize,
+        storage_image_count: usize,
     },
 }
 
@@ -201,6 +283,15 @@ pub type PipelineLayoutErrors = (
 /// occur only in debug builds.
 pub type PipelineErrors = (
     InvalidShaderInterface,
+    PipelineResourceRejected,
+    ShaderSourceCompileFailed,
+    std::io::Error,
+    BindlessHeapSetGap,
+    vk::Result,
+);
+
+pub type ComputePipelineErrors = (
+    PipelineResourceRejected,
     ShaderSourceCompileFailed,
     std::io::Error,
     BindlessHeapSetGap,
@@ -298,6 +389,24 @@ pub enum IndirectRejected {
     DrawCountOutOfRange { count: u32, max: u32 },
     #[error("indirect draw exceeds buffer allocation")]
     ExceedsAllocation,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum PushConstantsRejected {
+    #[error("{family} pipeline {pipeline} is not live")]
+    PipelineNotLive {
+        family: &'static str,
+        pipeline: usize,
+    },
+    #[error(
+        "{family} pipeline {pipeline} expects {expected} of push constants, but the command supplies {found}"
+    )]
+    Mismatch {
+        family: &'static str,
+        pipeline: usize,
+        expected: String,
+        found: String,
+    },
 }
 
 /// A graph draw named an index buffer that is no longer live. Because the

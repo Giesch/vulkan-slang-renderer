@@ -5,7 +5,8 @@ use mltrs_render_graph::backend::{
 };
 
 use super::error::{
-    DrawError, GraphImageError, IndexBufferNotLive, IndirectRejected, UploadRejected,
+    DrawError, GraphImageError, IndexBufferNotLive, IndirectRejected, PushConstantsRejected,
+    UploadRejected,
 };
 use super::pipeline::PipelineIndex;
 use super::{DrawIndexedIndirectCommand, MAX_FRAMES_IN_FLIGHT, Renderer};
@@ -134,6 +135,35 @@ impl mltrs_render_graph::backend::FrameBackend for super::FrameRenderer<'_> {
                 gpu.storage_buffers.upload_target(index, gpu.flight_slot)
             }
         })?;
+        // Commands carry raw pipeline indices; check each against a live
+        // pipeline's push range before any of them is queued.
+        for (pipeline, _, constants) in batch.dispatches() {
+            let range = self
+                .renderer
+                .compute_pipelines
+                .push_constant_range(*pipeline);
+            let payload = constants.as_ref().map(|constants| constants.as_slice());
+            validate_push_constants("compute", *pipeline, range, payload)?;
+        }
+        for draw in batch.draws() {
+            let range = self
+                .renderer
+                .pipelines
+                .push_constant_range(draw.pipeline_index());
+            validate_push_constants(
+                "graphics",
+                draw.pipeline_index(),
+                range,
+                draw.push_constants().map(|constants| constants.as_slice()),
+            )?;
+        }
+        if let Some(pick) = batch.picking() {
+            let range = self
+                .renderer
+                .pipelines
+                .push_constant_range(pick.pipeline_index());
+            validate_push_constants("picking", pick.pipeline_index(), range, None)?;
+        }
         for (pipeline, groups, constants) in batch.dispatches() {
             self.queue_dispatch_raw(
                 ComputePipelineIndex::from_raw(*pipeline),
@@ -230,6 +260,46 @@ impl mltrs_render_graph::backend::FrameBackend for super::FrameRenderer<'_> {
             on_submitted,
         )
     }
+}
+
+/// A command's push payload must match its pipeline's push range exactly:
+/// present together, offset 0, and the same byte size. `range` is `None` when
+/// `pipeline` names no live pipeline.
+fn validate_push_constants(
+    family: &'static str,
+    pipeline: usize,
+    range: Option<Option<ash::vk::PushConstantRange>>,
+    payload: Option<&[u8]>,
+) -> Result<(), super::DrawError> {
+    let Some(range) = range else {
+        let error: eros::ErrorUnion =
+            eros::ErrorUnion::new(PushConstantsRejected::PipelineNotLive { family, pipeline });
+
+        return Err(error.into());
+    };
+
+    let payload_len = payload.map(<[u8]>::len);
+    let matches = match (range, payload_len) {
+        (None, None) => true,
+        (Some(range), Some(len)) => range.offset == 0 && range.size as usize == len,
+        (Some(_), None) | (None, Some(_)) => false,
+    };
+    if !matches {
+        let expected = range.map_or("no push block".to_owned(), |range| {
+            format!("{} bytes at offset {}", range.size, range.offset)
+        });
+        let found = payload_len.map_or("none".to_owned(), |len| format!("{len} bytes"));
+        let error: eros::ErrorUnion = eros::ErrorUnion::new(PushConstantsRejected::Mismatch {
+            family,
+            pipeline,
+            expected,
+            found,
+        });
+
+        return Err(error.into());
+    }
+
+    Ok(())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -365,6 +435,61 @@ mod upload_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn push_payloads_match_their_pipeline_range() {
+        let range = |offset, size| {
+            Some(Some(
+                ash::vk::PushConstantRange::default()
+                    .offset(offset)
+                    .size(size),
+            ))
+        };
+        let check = |range, payload: Option<&[u8]>| {
+            validate_push_constants("compute", 3, range, payload)
+                .map_err(|error| error.into_union().to_string())
+        };
+
+        assert!(check(Some(None), None).is_ok());
+        assert!(check(range(0, 16), Some(&[0; 16])).is_ok());
+        for (range, payload, expected) in [
+            (None, None, "compute pipeline 3 is not live"),
+            (Some(None), Some(&[0u8; 4][..]), "expects no push block"),
+            (range(0, 16), None, "supplies none"),
+            (range(0, 16), Some(&[0; 12]), "16 bytes at offset 0"),
+            (range(4, 12), Some(&[0; 12]), "12 bytes at offset 4"),
+        ] {
+            let error = check(range, payload).unwrap_err();
+            assert!(error.contains(expected), "{error}");
+        }
+    }
+
+    #[test]
+    fn rejected_push_constants_keep_the_concrete_frame_error() {
+        let error = validate_push_constants("compute", 3, None, None).unwrap_err();
+        assert!(matches!(error, DrawError::Frame(_)));
+        assert_eq!(
+            error.into_union().downcast_inner_ref(),
+            Some(&PushConstantsRejected::PipelineNotLive {
+                family: "compute",
+                pipeline: 3,
+            })
+        );
+
+        let error = validate_push_constants("graphics", 4, Some(None), Some(&[0; 4]))
+            .unwrap_err()
+            .into_union();
+        assert_eq!(
+            error.downcast_inner_ref(),
+            Some(&PushConstantsRejected::Mismatch {
+                family: "graphics",
+                pipeline: 4,
+                expected: "no push block".to_owned(),
+                found: "4 bytes".to_owned(),
+            })
+        );
+    }
+
     #[test]
     fn indirect_buffer_layout_ranges() {
         let valid = |offset, count, bytes, max| {

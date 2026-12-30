@@ -201,6 +201,25 @@ pub struct UnsupportedGlobalParameter {
     pub parameter_name: String,
 }
 
+#[derive(Debug, thiserror::Error)]
+pub enum InvalidParameterBlock {
+    #[error(
+        "the shader declares {count} ParameterBlock globals; an entry-point \
+        shader must declare exactly one non-empty ParameterBlock<T>, which holds its uniform \
+        data, buffer addresses, and texture handles"
+    )]
+    Count { count: usize },
+
+    #[error(
+        "ParameterBlock '{parameter_name}' ({type_name}) has no fields; an entry-point shader \
+        must declare exactly one non-empty ParameterBlock<T>"
+    )]
+    Empty {
+        parameter_name: String,
+        type_name: String,
+    },
+}
+
 /// A `[[vk::push_constant]]` block the renderer cannot bind.
 #[derive(Debug, thiserror::Error)]
 pub enum InvalidPushConstantBlock {
@@ -475,6 +494,7 @@ pub type ReflectionErrors = (
     UnsupportedEntryPointParameter,
     VertexStructInput,
     UnsupportedGlobalParameter,
+    InvalidParameterBlock,
     InvalidPushConstantBlock,
     FieldOutsideUniformLayout,
     UnexpectedVectorBinding,
@@ -500,6 +520,7 @@ pub type PrepareShaderErrors = (
     UnsupportedEntryPointParameter,
     VertexStructInput,
     UnsupportedGlobalParameter,
+    InvalidParameterBlock,
     InvalidPushConstantBlock,
     FieldOutsideUniformLayout,
     UnexpectedVectorBinding,

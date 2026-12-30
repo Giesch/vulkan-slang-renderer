@@ -33,42 +33,54 @@ impl RawUniformBufferHandle {
 pub struct NoPush;
 pub struct PushBlock<P: self::gpu_write::PushConstantBlock>(PhantomData<P>);
 
-pub struct PipelineConfig<'a, K, P = NoPush>(PhantomData<(&'a (), K, P)>);
+pub trait PushSlot {}
+impl PushSlot for NoPush {}
+impl<P: self::gpu_write::PushConstantBlock> PushSlot for PushBlock<P> {}
 
 pub trait DrawCall {}
+
+pub trait GraphicsDrawCall: DrawCall {}
 
 pub struct Graphics;
 
 impl DrawCall for Graphics {}
 
+impl GraphicsDrawCall for Graphics {}
+
 pub struct GraphicsIndirect;
 
 impl DrawCall for GraphicsIndirect {}
 
-pub struct LayoutDescription;
+impl GraphicsDrawCall for GraphicsIndirect {}
 
-pub struct ComputePipelineConfig<'a, P = NoPush>(PhantomData<(&'a (), P)>);
+pub struct PipelineConfig<'a, K: GraphicsDrawCall, P: PushSlot = NoPush>(
+    PhantomData<(&'a (), K, P)>,
+);
 
-impl<'a, K: DrawCall, P> PipelineConfig<'a, K, P> {
-    #[doc(hidden)]
-    pub fn from_generated(
-        _shader: Box<dyn crate::shaders::atlas::ShaderAtlasEntry>,
-        _texture_handles: Vec<&'a TextureHandle>,
-        _uniform_buffer_handles: Vec<RawUniformBufferHandle>,
-        _storage_texture_handles: Vec<&'a StorageTextureHandle>,
-    ) -> Self {
+pub struct PipelineConfigBuilder<'a, K: GraphicsDrawCall, P: PushSlot = NoPush> {
+    pub shader: crate::shaders::runtime::RuntimeShader<K, P>,
+    pub texture_handles: Vec<&'a TextureHandle>,
+    pub uniform_buffer_handles: Vec<RawUniformBufferHandle>,
+    pub storage_texture_handles: Vec<&'a StorageTextureHandle>,
+}
+
+impl<'a, K: GraphicsDrawCall, P: PushSlot> PipelineConfigBuilder<'a, K, P> {
+    pub fn build(self) -> PipelineConfig<'a, K, P> {
         PipelineConfig(PhantomData)
     }
 }
 
-impl<'a, P> ComputePipelineConfig<'a, P> {
-    #[doc(hidden)]
-    pub fn from_generated(
-        _shader: Box<dyn crate::shaders::atlas::ComputeShaderAtlasEntry>,
-        _texture_handles: Vec<&'a TextureHandle>,
-        _uniform_buffer_handles: Vec<RawUniformBufferHandle>,
-        _storage_texture_handles: Vec<&'a StorageTextureHandle>,
-    ) -> Self {
+pub struct ComputePipelineConfig<'a, P: PushSlot = NoPush>(PhantomData<(&'a (), P)>);
+
+pub struct ComputePipelineConfigBuilder<'a, P: PushSlot = NoPush> {
+    pub shader: crate::shaders::runtime::RuntimeComputeShader<P>,
+    pub texture_handles: Vec<&'a TextureHandle>,
+    pub uniform_buffer_handles: Vec<RawUniformBufferHandle>,
+    pub storage_texture_handles: Vec<&'a StorageTextureHandle>,
+}
+
+impl<'a, P: PushSlot> ComputePipelineConfigBuilder<'a, P> {
+    pub fn build(self) -> ComputePipelineConfig<'a, P> {
         ComputePipelineConfig(PhantomData)
     }
 }
