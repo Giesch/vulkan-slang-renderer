@@ -244,7 +244,7 @@ expect List.sublist(local_params.to_bytes(), {{ start: 16, len: 4 }}) == [7, 0, 
     let graphs = roc_test(roc, &generated, &generated.join("RenderGraphConsumer.roc"));
     assert!(
         graphs.status.success()
-            && String::from_utf8_lossy(&graphs.stdout).contains("All (19) tests passed"),
+            && String::from_utf8_lossy(&graphs.stdout).contains("All (20) tests passed"),
         "{}{}",
         String::from_utf8_lossy(&graphs.stdout),
         String::from_utf8_lossy(&graphs.stderr)

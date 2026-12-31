@@ -1006,9 +1006,10 @@ analyze_textures = |desc| {
 
 	# Only a `Write` advances the version cursor, so a previous version exists
 	# only for a texture some command writes; a mutate edits in place.
+	written_anywhere = $written_anywhere
 	prev_read_errors = $prev_readers.join_map(
 		|(tex, command)|
-			if ($written_anywhere.contains(tex))
+			if (written_anywhere.contains(tex))
 				[]
 			else
 				[PrevReadWithoutWrite({ command, tex: tex_name(desc, tex) })],
@@ -1575,6 +1576,26 @@ expect {
 	)
 
 	RenderGraphValidate.validate(desc, schemas) == Ok({ tex_phys: [1, 1] })
+}
+
+expect {
+	(reader, reader_schemas) = one_dispatch(
+		[{ key: 0, resource: Tex(0, ReadPrevious) }],
+		[SampledTex],
+	)
+	(_, writer_schemas) = one_dispatch(
+		[{ key: 0, resource: Tex(0, Write) }],
+		[StorageTex],
+	)
+	desc = {
+		..reader,
+		uniforms: reader.uniforms.append({ name: "uniform1", schema: 1, source: { data: None, bindings: [{ key: 0, resource: Tex(0, Write) }] } }),
+		pipelines: reader.pipelines.append({ name: "pipeline1", kind: Compute, params: 1, push: None }),
+		passes: reader.passes.append(Leaf(Compute({ name: "d1", pipeline: 1, uniform: 1, groups: Fixed({ x: 1, y: 1, z: 1 }), push: None }))),
+	}
+	schemas = { schemas: reader_schemas.schemas.concat(writer_schemas.schemas) }
+
+	RenderGraphValidate.validate(desc, schemas) == Ok({ tex_phys: [2, 1] })
 }
 
 expect {
