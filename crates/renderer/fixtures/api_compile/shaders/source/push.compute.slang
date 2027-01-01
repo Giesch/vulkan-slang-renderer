@@ -3,7 +3,7 @@
 module push_compute;
 
 import mltrs;
-import particle;
+import particles;
 
 ParameterBlock<ScaleParams> scaleParams;
 

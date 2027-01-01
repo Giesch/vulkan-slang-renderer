@@ -3,7 +3,7 @@
 module render;
 
 import mltrs;
-import particle;
+import particles;
 
 ParameterBlock<RenderParams> renderParams;
 

@@ -3,7 +3,7 @@
 module sim_compute;
 
 import mltrs;
-import particle;
+import particles;
 
 ParameterBlock<SimParams> simParams;
 

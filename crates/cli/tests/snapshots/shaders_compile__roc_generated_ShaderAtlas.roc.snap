@@ -3,7 +3,7 @@ source: crates/cli/tests/shaders_compile.rs
 expression: text
 ---
 import BasicTriangle
-import Particles
+import ParticleUpdate
 
 ## Generated; directories are tool-owned.
 ShaderAtlas := {}.{
@@ -13,15 +13,15 @@ ShaderAtlas := {}.{
 	shaders_source_dir = "shaders/source"
 
 	shader_names : List(Str)
-	shader_names = ["basic_triangle", "particles"]
+	shader_names = ["basic_triangle", "particle_update"]
 
 	basic_triangle = {
 		reflection: BasicTriangle.reflection,
 		stages: BasicTriangle.stages,
 	}
 
-	particles = {
-		reflection: Particles.reflection,
-		stages: Particles.stages,
+	particle_update = {
+		reflection: ParticleUpdate.reflection,
+		stages: ParticleUpdate.stages,
 	}
 }

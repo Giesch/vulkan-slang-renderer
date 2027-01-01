@@ -2,7 +2,7 @@ pub mod gpu_picking;
 pub mod gpu_picking_common;
 pub mod gpu_picking_id;
 pub mod mltrs;
-pub mod ray_march_camera;
+pub mod ray_march_cameras;
 
 use ::mltrs::shaders::atlas::ShaderAtlasRoot;
 

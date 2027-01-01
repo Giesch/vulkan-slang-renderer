@@ -14,7 +14,7 @@ import pf.ShaderReflection exposing [
 ]
 import BasicTriangle
 import Mltrs
-import Particles
+import ParticleUpdate
 import RocBlocks
 import RocTint
 import VertexPullingFloat3
@@ -247,7 +247,7 @@ expect
 expect valid_layout(VertexPullingFloat3.PullParams.schema)
 
 # Pointers before scalar data, and a nested shared struct beside a pointer.
-sim_params : Particles.SimParams
+sim_params : ParticleUpdate.SimParams
 sim_params = {
 	particles_in: PointerAddress.(7),
 	particles_out: PointerAddress.(8),
@@ -257,10 +257,10 @@ sim_params = {
 previous_particles = { buffer: 0, slot: Previous, offset: 0 }
 
 expect
-	assemble(Particles.SimParams.schema, half, [7, 8]) == sim_params.to_bytes()
-expect valid_layout(Particles.SimParams.schema)
+	assemble(ParticleUpdate.SimParams.schema, half, [7, 8]) == sim_params.to_bytes()
+expect valid_layout(ParticleUpdate.SimParams.schema)
 expect
-	(Particles.SimParams.schema.extract_bindings)({
+	(ParticleUpdate.SimParams.schema.extract_bindings)({
 		particles_in: BufferBinding.new(previous_particles).as_read(),
 		particles_out: BufferBinding.new({ buffer: 0, slot: Current, offset: 0 }),
 	})
@@ -307,8 +307,8 @@ expect
 		== 2
 expect
 	compute_slot(
-		Particles.shader,
-		UniformSlot.new(4, Particles.sim_params.schema),
+		ParticleUpdate.shader,
+		UniformSlot.new(4, ParticleUpdate.sim_params.schema),
 	)
 		== 4
 expect
@@ -317,5 +317,5 @@ expect
 		UniformSlot.new(0, BasicTriangle.params.schema),
 	)
 		== 0
-expect Particles.shader.workgroup_size == { x: 256, y: 1, z: 1 }
+expect ParticleUpdate.shader.workgroup_size == { x: 256, y: 1, z: 1 }
 expect BasicTriangle.shader.reflection_json.starts_with("{")

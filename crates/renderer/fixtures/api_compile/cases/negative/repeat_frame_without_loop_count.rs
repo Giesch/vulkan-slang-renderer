@@ -8,13 +8,14 @@
 
 use mltrs_renderer::renderer::pipeline::{Compute, NoPush, PipelineHandle};
 use mltrs_renderer::renderer::render_graph::{
-    ComputeNode, ComputePipelineKey, GpuUpdatedSlot, PreparedRenderGraph, RepeatNode, dispatch, repeat,
+    ComputeNode, ComputePipelineKey, GpuUpdatedSlot, PreparedRenderGraph, RepeatNode, dispatch,
+    repeat,
 };
 use mltrs_renderer::renderer::{
     DrawError, FrameRenderer, GpuUpdatedBufferHandle, UniformBufferHandle,
 };
 
-use render_graph_api_checks::generated::shader_atlas::particle::Particle;
+use render_graph_api_checks::generated::shader_atlas::particles::Particle;
 use render_graph_api_checks::generated::shader_atlas::sim_compute::{
     SimParams, SimParamsBindings, SimParamsData,
 };

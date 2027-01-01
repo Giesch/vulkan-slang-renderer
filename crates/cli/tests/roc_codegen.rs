@@ -74,8 +74,8 @@ fn real_roc_codegen_gate() {
     fs::write(project.join("main.roc"), "package [] {}\n").unwrap();
     for name in [
         "basic_triangle.shader.slang",
-        "particles.compute.slang",
-        "particle.slang",
+        "particle_update.compute.slang",
+        "particles.slang",
         "mltrs.slang",
     ] {
         copy_fixture(name, &source);
@@ -119,8 +119,8 @@ fn real_roc_codegen_gate() {
         "Ownership.roc",
         "OwnershipLeaf.roc",
         "OwnershipShared.roc",
-        "Particle.roc",
         "Particles.roc",
+        "ParticleUpdate.roc",
         "RocBlocks.roc",
         "RocTint.roc",
         "RocShared.roc",
@@ -140,7 +140,7 @@ fn real_roc_codegen_gate() {
 
     let vertex = bytes_literal(&compiled.join("basic_triangle.vert.spv"));
     let fragment = bytes_literal(&compiled.join("basic_triangle.frag.spv"));
-    let compute = bytes_literal(&compiled.join("particles.comp.spv"));
+    let compute = bytes_literal(&compiled.join("particle_update.comp.spv"));
     let particle_vertex = bytes_literal(&compiled.join("roc_shared.vert.spv"));
     let particle_fragment = bytes_literal(&compiled.join("roc_shared.frag.spv"));
     let consumer = generated.join("Consumer.roc");
@@ -149,8 +149,8 @@ fn real_roc_codegen_gate() {
 import BasicTriangle
 import Mltrs
 import Ownership
-import Particle
 import Particles
+import ParticleUpdate
 import ShaderAtlas
 
 Consumer := {{}}
@@ -158,7 +158,7 @@ Consumer := {{}}
 vertex : BasicTriangle.Vertex
 vertex = {{ position: {{ x: 1.0, y: 2.0, z: 3.0 }}, color: {{ x: 0.25, y: 0.5, z: 0.75 }} }}
 
-particle : Particle.Particle
+particle : Particles.Particle
 particle = {{ position: {{ x: 4.0, y: 5.0 }}, velocity: {{ x: 6.0, y: 7.0 }}, color: {{ x: 0.1, y: 0.2, z: 0.3, w: 0.4 }} }}
 
 address : ShaderReflection.PointerAddress
@@ -169,7 +169,7 @@ row = {{ x: 1.0, y: 2.0, z: 3.0, w: 4.0 }}
 matrices : Mltrs.MvpMatrices
 matrices = {{ model: {{ row_0: row, row_1: row, row_2: row, row_3: row }}, view: {{ row_0: row, row_1: row, row_2: row, row_3: row }}, proj: {{ row_0: row, row_1: row, row_2: row, row_3: row }} }}
 
-params : Particles.SimParams
+params : ParticleUpdate.SimParams
 params = {{ particles_in: address, particles_out: ShaderReflection.PointerAddress.(0), delta_time: 0.016 }}
 
 local_params : Ownership.LocalParams
@@ -177,21 +177,21 @@ local_params = {{ payload: {{ data: {{ color: row }}, mode: On }} }}
 
 expect ShaderAtlas.basic_triangle.stages.vertex == [{vertex}]
 expect ShaderAtlas.basic_triangle.stages.fragment == [{fragment}]
-expect ShaderAtlas.particles.stages.compute == [{compute}]
+expect ShaderAtlas.particle_update.stages.compute == [{compute}]
 expect ShaderAtlas.roc_shared.stages.vertex == [{particle_vertex}]
 expect ShaderAtlas.roc_shared.stages.fragment == [{particle_fragment}]
 expect ShaderAtlas.basic_triangle.reflection.source_file_name == "basic_triangle.shader.slang"
 expect ShaderAtlas.basic_triangle.reflection.vertex_entry_point.entry_point_name == "vertexMain"
 expect ShaderAtlas.basic_triangle.reflection.fragment_entry_point.entry_point_name == "fragmentMain"
-expect ShaderAtlas.particles.reflection.compute_entry_point.entry_point_name == "computeMain"
-expect ShaderAtlas.particles.reflection.workgroup_size == {{ x: 256, y: 1, z: 1 }}
+expect ShaderAtlas.particle_update.reflection.compute_entry_point.entry_point_name == "computeMain"
+expect ShaderAtlas.particle_update.reflection.workgroup_size == {{ x: 256, y: 1, z: 1 }}
 expect ShaderAtlas.shaders_source_dir == "shaders/source"
 expect ShaderAtlas.shader_names |> List.contains("vertex_pulling_float3")
 expect vertex.position.z == 3.0
 expect particle.velocity.y == 7.0
 expect matrices.model.row_2.w == 4.0
 expect params.particles_in == ShaderReflection.PointerAddress.(18446744073709551615)
-expect List.len(Particle.Particle.to_bytes(particle)) == 32
+expect List.len(Particles.Particle.to_bytes(particle)) == 32
 expect List.len(local_params.to_bytes()) == Ownership.LocalParams.gpu_size.to_u64()
 expect List.sublist(local_params.to_bytes(), {{ start: 16, len: 4 }}) == [7, 0, 0, 0]
 "#

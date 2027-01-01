@@ -10,7 +10,7 @@ use mltrs_renderer::renderer::UniformBufferHandle;
 use mltrs_renderer::renderer::pipeline::{Compute, PipelineHandle, PushBlock};
 use mltrs_renderer::renderer::render_graph::{CpuUpdatedSlot, dispatch};
 
-use render_graph_api_checks::generated::shader_atlas::particle::OtherElement;
+use render_graph_api_checks::generated::shader_atlas::particles::OtherElement;
 use render_graph_api_checks::generated::shader_atlas::push_compute::{
     ScaleParams, ScaleParamsBindings, ScalePush,
 };

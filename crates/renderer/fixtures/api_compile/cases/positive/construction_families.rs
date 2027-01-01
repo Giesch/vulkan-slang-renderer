@@ -41,7 +41,7 @@ fn update_indirect_commands(
     gpu.write_immutable(buffer, commands);
 }
 
-use render_graph_api_checks::generated::shader_atlas::particle::{OtherElement, Particle};
+use render_graph_api_checks::generated::shader_atlas::particles::{OtherElement, Particle};
 use render_graph_api_checks::generated::shader_atlas::push_compute::{
     ScaleParams, ScaleParamsBindings, ScalePush, ScalePushBindings, ScalePushData,
 };

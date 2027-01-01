@@ -1,9 +1,9 @@
 #language slang 2026
 
-module particles_compute;
+module particle_update_compute;
 
 import mltrs;
-import particle;
+import particles;
 
 ParameterBlock<SimParams> simParams;
 

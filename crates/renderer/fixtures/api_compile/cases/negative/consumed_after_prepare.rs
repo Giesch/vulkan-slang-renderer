@@ -7,9 +7,11 @@ use mltrs_renderer::renderer::pipeline::{Compute, NoPush, PipelineHandle};
 use mltrs_renderer::renderer::render_graph::{
     ComputeNode, ComputePipelineKey, RenderGraph, ResourcePlanner, dispatch,
 };
-use mltrs_renderer::renderer::{GpuUpdatedBufferHandle, GpuUpdatedSlot, Renderer, UniformBufferHandle};
+use mltrs_renderer::renderer::{
+    GpuUpdatedBufferHandle, GpuUpdatedSlot, Renderer, UniformBufferHandle,
+};
 
-use render_graph_api_checks::generated::shader_atlas::particle::Particle;
+use render_graph_api_checks::generated::shader_atlas::particles::Particle;
 use render_graph_api_checks::generated::shader_atlas::sim_compute::{SimParams, SimParamsBindings};
 
 fn wrong(graph: RenderGraph<(ComputeNode<SimParams>,)>, renderer: &mut Renderer) {

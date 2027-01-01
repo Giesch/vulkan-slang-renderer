@@ -4,7 +4,7 @@ module ray_marching;
 
 import mltrs;
 import ray_march;
-import ray_march_camera;
+import ray_march_cameras;
 
 ParameterBlock<RayMarchingParams> params;
 

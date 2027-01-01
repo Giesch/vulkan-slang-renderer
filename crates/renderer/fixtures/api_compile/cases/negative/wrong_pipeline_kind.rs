@@ -14,7 +14,7 @@ use mltrs_renderer::renderer::{
     IndexBufferHandle, UniformBufferHandle,
 };
 
-use render_graph_api_checks::generated::shader_atlas::particle::Particle;
+use render_graph_api_checks::generated::shader_atlas::particles::Particle;
 use render_graph_api_checks::generated::shader_atlas::render::{
     RenderParams, RenderParamsBindings,
 };

@@ -2349,7 +2349,7 @@ fn shared_imports_for_shader(
 }
 
 /// Determine cross-module imports for a shared module.
-/// For example, ray_march_camera.rs needs to import Projection from projection.rs.
+/// For example, ray_march_cameras.rs needs to import Projection from projection.rs.
 /// A shared module can only depend on other shared modules.
 fn cross_module_imports(
     module_name: &str,

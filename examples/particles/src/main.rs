@@ -12,9 +12,9 @@ use mltrs::renderer::{
 };
 
 use crate::generated::shader_atlas::ShaderAtlas;
-use crate::generated::shader_atlas::particle;
 use crate::generated::shader_atlas::particle_render;
-use crate::generated::shader_atlas::particles_compute;
+use crate::generated::shader_atlas::particle_update_compute;
+use crate::generated::shader_atlas::particles;
 
 fn main() -> eros::Result<()> {
     Particles::run()
@@ -23,15 +23,15 @@ fn main() -> eros::Result<()> {
 const NUM_PARTICLES: u32 = 4096;
 
 type ParticlesGraph = PreparedRenderGraph<(
-    ComputeNode<particles_compute::SimParams>,
+    ComputeNode<particle_update_compute::SimParams>,
     DrawNode<particle_render::RenderParams>,
 )>;
 
 struct Particles {
     last_frame: Instant,
     graph: ParticlesGraph,
-    _particle_buffer: GpuUpdatedBufferHandle<particle::Particle>,
-    _sim_params_buffer: UniformBufferHandle<particles_compute::SimParams>,
+    _particle_buffer: GpuUpdatedBufferHandle<particles::Particle>,
+    _sim_params_buffer: UniformBufferHandle<particle_update_compute::SimParams>,
     _render_params_buffer: UniformBufferHandle<particle_render::RenderParams>,
 }
 
@@ -54,19 +54,22 @@ impl Game for Particles {
         let initial_particles = create_initial_particles();
 
         let mut particle_buffer =
-            renderer.create_gpu_updated_buffer::<particle::Particle>(NUM_PARTICLES)?;
+            renderer.create_gpu_updated_buffer::<particles::Particle>(NUM_PARTICLES)?;
 
-        let sim_params_buffer = renderer.create_uniform_buffer::<particles_compute::SimParams>()?;
+        let sim_params_buffer =
+            renderer.create_uniform_buffer::<particle_update_compute::SimParams>()?;
 
         let render_params_buffer =
             renderer.create_uniform_buffer::<particle_render::RenderParams>()?;
 
         renderer.write_gpu_updated_all_frames(&mut particle_buffer, &initial_particles);
 
-        let compute_resources = particles_compute::Resources {
+        let compute_resources = particle_update_compute::Resources {
             sim_params_buffer: &sim_params_buffer,
         };
-        let compute_config = shaders.particles_compute.pipeline_config(compute_resources);
+        let compute_config = shaders
+            .particle_update_compute
+            .pipeline_config(compute_resources);
         let compute_pipeline = renderer.create_compute_pipeline(compute_config)?;
 
         let render_resources = particle_render::Resources {
@@ -75,7 +78,7 @@ impl Game for Particles {
         let render_config = shaders.particle_render.pipeline_config(render_resources);
         let render_pipeline = renderer.create_pipeline(render_config)?;
 
-        let workgroup_size = particles_compute::WORKGROUP_SIZE[0];
+        let workgroup_size = particle_update_compute::WORKGROUP_SIZE[0];
         let workgroup_count = NUM_PARTICLES.div_ceil(workgroup_size);
         let vertex_count = NUM_PARTICLES * 6; // 6 vertices per particle quad
 
@@ -89,7 +92,7 @@ impl Game for Particles {
                     &sim_params_buffer,
                     [workgroup_count, 1, 1],
                 )
-                .with_param_bindings(particles_compute::SimParamsBindings {
+                .with_param_bindings(particle_update_compute::SimParamsBindings {
                     particles_in: particles.previous(),
                     particles_out: particles.current(),
                 }),
@@ -124,7 +127,7 @@ impl Game for Particles {
         self.graph.execute(
             renderer,
             &(
-                particles_compute::SimParamsData { delta_time },
+                particle_update_compute::SimParamsData { delta_time },
                 particle_render::RenderParamsData {
                     particle_count: NUM_PARTICLES,
                 },
@@ -133,7 +136,7 @@ impl Game for Particles {
     }
 }
 
-fn create_initial_particles() -> Vec<particle::Particle> {
+fn create_initial_particles() -> Vec<particles::Particle> {
     let mut particles = Vec::with_capacity(NUM_PARTICLES as usize);
 
     for i in 0..NUM_PARTICLES {
@@ -151,7 +154,7 @@ fn create_initial_particles() -> Vec<particle::Particle> {
         let hue = t * 6.0;
         let color = hue_to_rgb(hue);
 
-        particles.push(particle::Particle {
+        particles.push(particles::Particle {
             position,
             velocity,
             color,

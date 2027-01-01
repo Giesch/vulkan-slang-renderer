@@ -1,6 +1,6 @@
 #language slang 2026
 
-module ray_march_camera;
+module ray_march_cameras;
 
 import mltrs;
 

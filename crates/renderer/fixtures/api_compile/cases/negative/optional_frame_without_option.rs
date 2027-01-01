@@ -10,11 +10,11 @@
 
 use glam::Vec2;
 use mltrs_renderer::renderer::render_graph::{
-    OptionalNode, PreparedRenderGraph, CpuUpdatedSlot, UploadNode, optional, upload,
+    CpuUpdatedSlot, OptionalNode, PreparedRenderGraph, UploadNode, optional, upload,
 };
-use mltrs_renderer::renderer::{DrawError, FrameRenderer, CpuUpdatedBufferHandle};
+use mltrs_renderer::renderer::{CpuUpdatedBufferHandle, DrawError, FrameRenderer};
 
-use render_graph_api_checks::generated::shader_atlas::particle::Particle;
+use render_graph_api_checks::generated::shader_atlas::particles::Particle;
 
 type Graph = OptionalNode<UploadNode<Particle>>;
 

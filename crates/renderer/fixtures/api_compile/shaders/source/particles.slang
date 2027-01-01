@@ -1,6 +1,6 @@
 #language slang 2026
 
-module particle;
+module particles;
 
 public struct Particle {
     public float2 position;

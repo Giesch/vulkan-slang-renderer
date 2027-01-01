@@ -152,7 +152,7 @@ Logical structs and enums live with their Slang declaration's owner. Types
 declared in a shader are nested in that shader's generated module, such as
 `BasicTriangle.Vertex`, with their packers. Types declared in shared `.slang`
 modules are emitted once in corresponding generated modules, such as
-`Mltrs.MvpMatrices` and `Particle.Particle`. As in Rust codegen, modules one
+`Mltrs.MvpMatrices` and `Particles.Particle`. As in Rust codegen, modules one
 directory below the source root are grouped under the directory's name.
 References and packers import shared dependencies by their owning module.
 There is no aggregate `ShaderTypes.roc`; regeneration removes a stale one from
@@ -236,6 +236,15 @@ modules and types (`List`, `Str`, `Result`, `U32`, ...) are reserved: a shader
 struct, shader file, or shared Slang module named `Float3`, `Float4x4`,
 `PointerAddress`, `BlockSchema`, `GraphicsShader`, `List`, or any other of them
 fails generation.
+
+Each generated Roc module wraps its definitions in a nominal type with the
+module's own name (such as `Particles := {}.{ ... }`), so that wrapper name is
+reserved in its own type scope. Any type owned by that module (including a
+generated `<Type>Data` or `<Type>Bindings` split type) whose name matches the
+enclosing module after PascalCase normalization and case-insensitive comparison
+fails generation before any output changes. Name shared Slang modules in the
+plural with singular struct names (such as `particles.slang` declaring
+`Particle`, emitted as `Particles.Particle`).
 
 Original reflected spelling is retained in reflection data. Generated nonempty
 records use multiline fields with trailing commas. One blank line separates

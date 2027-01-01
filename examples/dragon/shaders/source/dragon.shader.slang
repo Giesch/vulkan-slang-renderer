@@ -4,7 +4,7 @@ module dragon;
 
 import dragon_curve;
 import mltrs;
-import ray_march_camera;
+import ray_march_cameras;
 import ray_march;
 
 ParameterBlock<DragonParams> params;

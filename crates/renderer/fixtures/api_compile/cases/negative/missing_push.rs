@@ -6,11 +6,11 @@
 
 use mltrs_renderer::renderer::pipeline::{Compute, PipelineHandle, PushBlock};
 use mltrs_renderer::renderer::render_graph::{
-    ComputePipelineKey, RenderGraph, ResourcePlanner, CpuUpdatedSlot, dispatch,
+    ComputePipelineKey, CpuUpdatedSlot, RenderGraph, ResourcePlanner, dispatch,
 };
 use mltrs_renderer::renderer::{CpuUpdatedBufferHandle, UniformBufferHandle};
 
-use render_graph_api_checks::generated::shader_atlas::particle::OtherElement;
+use render_graph_api_checks::generated::shader_atlas::particles::OtherElement;
 use render_graph_api_checks::generated::shader_atlas::push_compute::{
     ScaleParams, ScaleParamsBindings, ScalePush,
 };

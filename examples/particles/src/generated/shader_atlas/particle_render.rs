@@ -4,7 +4,7 @@
 
 use serde::Serialize;
 
-pub use super::particle::Particle;
+pub use super::particles::Particle;
 #[allow(unused_imports)]
 use mltrs::renderer::gpu_read::{GPURead, GpuByteLengthMismatch, GpuReadErrors, InvalidGpuEnumTag};
 use mltrs::renderer::render_graph::GPUWrite;

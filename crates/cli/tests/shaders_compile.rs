@@ -237,8 +237,8 @@ fn roc_artifact_manifest_and_stale_regeneration() {
     fs::write(project.join("main.roc"), "package [] {}\n").unwrap();
     for name in [
         "basic_triangle.shader.slang",
-        "particles.compute.slang",
-        "particle.slang",
+        "particle_update.compute.slang",
+        "particles.slang",
         "mltrs.slang",
     ] {
         copy_shader_fixture(name, &source);
@@ -251,7 +251,7 @@ fn roc_artifact_manifest_and_stale_regeneration() {
         [
             "BasicTriangle.roc",
             "Mltrs.roc",
-            "Particle.roc",
+            "ParticleUpdate.roc",
             "Particles.roc",
             "ShaderAtlas.roc",
         ]
@@ -262,8 +262,8 @@ fn roc_artifact_manifest_and_stale_regeneration() {
             "basic_triangle.frag.spv",
             "basic_triangle.json",
             "basic_triangle.vert.spv",
-            "particles.comp.json",
-            "particles.comp.spv",
+            "particle_update.comp.json",
+            "particle_update.comp.spv",
         ]
     );
     assert!(!project.join("src").exists());
@@ -279,10 +279,10 @@ fn roc_artifact_manifest_and_stale_regeneration() {
 
     for name in [
         "BasicTriangle.roc",
-        "Particles.roc",
+        "ParticleUpdate.roc",
         "ShaderAtlas.roc",
         "Mltrs.roc",
-        "Particle.roc",
+        "Particles.roc",
     ] {
         let text = fs::read_to_string(generated.join(name)).unwrap();
         // Snapshots ignore trailing whitespace; `roc fmt --check` does not.
@@ -296,8 +296,8 @@ fn roc_artifact_manifest_and_stale_regeneration() {
     fs::write(second.join("main.roc"), "package [] {}\n").unwrap();
     for name in [
         "mltrs.slang",
-        "particle.slang",
-        "particles.compute.slang",
+        "particles.slang",
+        "particle_update.compute.slang",
         "basic_triangle.shader.slang",
     ] {
         copy_shader_fixture(name, &second_source);

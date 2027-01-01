@@ -9,7 +9,7 @@ info:
 
 use serde::Serialize;
 
-pub use super::particle::Particle;
+pub use super::particles::Particle;
 #[allow(unused_imports)]
 use crate::renderer::gpu_read::{GPURead, GpuByteLengthMismatch, GpuReadErrors, InvalidGpuEnumTag};
 use crate::renderer::render_graph::GPUWrite;

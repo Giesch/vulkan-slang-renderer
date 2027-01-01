@@ -1583,6 +1583,9 @@ impl Logical {
 
     fn validate_scope(&self, module: &str) -> eros::Result<(), LogicalErrors> {
         let mut names = Names::default();
+        names
+            .insert(module, &format!("enclosing module {module}"))
+            .union()?;
         for import in self.imports(module) {
             names.insert(&import, &format!("import {import}")).union()?;
         }
@@ -3275,13 +3278,17 @@ float4 fragmentMain() : SV_Target {{ return params.tint; }}
                 copy_basic_shader(&project, file);
             } else if file.ends_with(".compute.slang") {
                 fs::copy(
-                    crate::util::manifest_path(["fixtures", "shaders", "particles.compute.slang"]),
+                    crate::util::manifest_path([
+                        "fixtures",
+                        "shaders",
+                        "particle_update.compute.slang",
+                    ]),
                     project.0.join("source").join(file),
                 )
                 .unwrap();
                 fs::copy(
-                    crate::util::manifest_path(["fixtures", "shaders", "particle.slang"]),
-                    project.0.join("source/particle.slang"),
+                    crate::util::manifest_path(["fixtures", "shaders", "particles.slang"]),
+                    project.0.join("source/particles.slang"),
                 )
                 .unwrap();
                 copy_basic_shader(&project, "good.shader.slang");
@@ -3312,6 +3319,113 @@ float4 fragmentMain() : SV_Target {{ return params.tint; }}
                 "{file}"
             );
         }
+    }
+
+    /// Graphics shader source using `ParameterBlock<type_name>` with a `color`
+    /// field; `declaration` declares or imports `type_name`.
+    fn color_shader(declaration: &str, type_name: &str) -> String {
+        format!(
+            r#"#language slang 2026
+{declaration}
+ParameterBlock<{type_name}> params;
+[shader("vertex")]
+float4 vertexMain(uint id : SV_VertexID) : SV_Position {{
+    return float4(float(id), 0.0, 0.0, 1.0);
+}}
+[shader("fragment")]
+float4 fragmentMain() : SV_Target {{ return params.color; }}
+"#
+        )
+    }
+
+    fn write_shared_color_type(project: &TempProject, module: &str, type_name: &str) {
+        let source = project.0.join("source");
+        fs::write(
+            source.join(format!("{module}.slang")),
+            format!(
+                "#language slang 2026\nmodule {module};\n\
+                 public struct {type_name} {{ public float4 color; }}\n"
+            ),
+        )
+        .unwrap();
+        fs::write(
+            source.join("draw.shader.slang"),
+            color_shader(&format!("import {module};"), type_name),
+        )
+        .unwrap();
+    }
+
+    fn assert_wrapper_collision(project: &TempProject, module: &str, type_name: &str) {
+        let config = project.config();
+        let before = seed_outputs(&config);
+
+        let error = write_precompiled_roc_shaders(config.clone()).unwrap_err();
+
+        let debug = format!("{error:#?}");
+        let Ok(NameCollision::Generated {
+            original, previous, ..
+        }) = error.narrow::<NameCollision, _>()
+        else {
+            panic!("{module}.{type_name}: unexpected {debug}");
+        };
+        assert_eq!(
+            (original, previous),
+            (type_name.to_owned(), format!("enclosing module {module}"))
+        );
+        assert_eq!(
+            (
+                tree_contents(&config.roc_source_dir),
+                tree_contents(&config.compiled_shaders_dir)
+            ),
+            before,
+            "{module}.{type_name}"
+        );
+    }
+
+    #[test]
+    fn shared_module_wrapper_rejects_a_type_with_its_name() {
+        let cases = [
+            ("particle", "Particle", "Particle"),
+            // equal only after identifier normalization
+            ("rgb_tint", "RGBTint", "RgbTint"),
+            // equal only when compared case-insensitively
+            ("sprite_sheet", "Spritesheet", "SpriteSheet"),
+        ];
+        for (module, type_name, generated_module) in cases {
+            let project = TempProject::new();
+            write_shared_color_type(&project, module, type_name);
+            assert_wrapper_collision(&project, generated_module, type_name);
+        }
+    }
+
+    #[test]
+    fn shader_module_wrapper_rejects_a_type_with_its_name() {
+        let project = TempProject::new();
+        fs::write(
+            project.0.join("source/particle.shader.slang"),
+            color_shader("struct Particle { float4 color; }", "Particle"),
+        )
+        .unwrap();
+        assert_wrapper_collision(&project, "Particle", "Particle");
+    }
+
+    #[test]
+    fn plural_shared_module_owns_its_singular_type() {
+        let project = TempProject::new();
+        let config = project.config();
+        write_shared_color_type(&project, "particles", "Particle");
+        write_precompiled_roc_shaders(config.clone()).unwrap();
+
+        let shared = fs::read_to_string(config.roc_source_dir.join("Particles.roc")).unwrap();
+        assert!(
+            shared.contains("Particles := {}.{\n\tParticle := {\n"),
+            "{shared}"
+        );
+        let shader = fs::read_to_string(config.roc_source_dir.join("Draw.roc")).unwrap();
+        assert!(
+            shader.contains("params : UniformSpec(Particles.Particle, {})"),
+            "{shader}"
+        );
     }
 
     fn text<T: Lower + ?Sized>(value: &T) -> String {

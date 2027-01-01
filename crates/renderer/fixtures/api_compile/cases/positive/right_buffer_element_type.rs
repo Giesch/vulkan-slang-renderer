@@ -15,7 +15,7 @@ use mltrs_renderer::renderer::{GpuUpdatedBufferHandle, UniformBufferHandle};
 use render_graph_api_checks::generated::shader_atlas::other_compute::{
     OtherParams, OtherParamsBindings,
 };
-use render_graph_api_checks::generated::shader_atlas::particle::{OtherElement, Particle};
+use render_graph_api_checks::generated::shader_atlas::particles::{OtherElement, Particle};
 use render_graph_api_checks::generated::shader_atlas::sim_compute::{SimParams, SimParamsBindings};
 
 fn nodes(

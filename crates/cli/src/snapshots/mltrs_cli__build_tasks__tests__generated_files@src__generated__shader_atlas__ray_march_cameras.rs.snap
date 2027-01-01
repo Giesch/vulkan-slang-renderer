@@ -1,14 +1,19 @@
+---
+source: crates/cli/src/build_tasks.rs
+info:
+  relative_path: src/generated/shader_atlas/ray_march_cameras.rs
+---
 // GENERATED FILE (do not edit directly)
 
-//! shared types from slang module: ray_march_camera.slang
+//! shared types from slang module: ray_march_cameras.slang
 
 use serde::Serialize;
 
 use super::mltrs::Projection;
 #[allow(unused_imports)]
-use mltrs::renderer::gpu_read::{GPURead, GpuByteLengthMismatch, GpuReadErrors, InvalidGpuEnumTag};
+use crate::renderer::gpu_read::{GPURead, GpuByteLengthMismatch, GpuReadErrors, InvalidGpuEnumTag};
 #[allow(unused_imports)]
-use mltrs::renderer::render_graph::GPUWrite;
+use crate::renderer::render_graph::GPUWrite;
 
 // glam must be built without its scalar-math feature (GPU layouts need align-16 Vec4)
 const _: () = assert!(std::mem::align_of::<glam::Vec4>() == 16);
