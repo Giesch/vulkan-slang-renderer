@@ -1,10 +1,10 @@
 // GENERATED FILE (do not edit directly)
 
-//! generated from slang compute shader: particles.compute.slang
+//! generated from slang compute shader: particle_update.compute.slang
 
 use serde::Serialize;
 
-pub use super::particle::Particle;
+pub use super::particles::Particle;
 #[allow(unused_imports)]
 use mltrs::renderer::gpu_read::{GPURead, GpuByteLengthMismatch, GpuReadErrors, InvalidGpuEnumTag};
 use mltrs::renderer::render_graph::GPUWrite;
@@ -110,15 +110,15 @@ impl Shader {
     pub fn init() -> Self {
         let reflection_json = include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/shaders/compiled/particles.comp.json"
+            "/shaders/compiled/particle_update.comp.json"
         ));
         let compute_spv = include_bytes!(concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/shaders/compiled/particles.comp.spv"
+            "/shaders/compiled/particle_update.comp.spv"
         ));
 
         let shader = RuntimeComputeShader::new(reflection_json, compute_spv)
-            .expect("generated shader particles failed to import");
+            .expect("generated shader particle_update failed to import");
 
         Self { shader }
     }

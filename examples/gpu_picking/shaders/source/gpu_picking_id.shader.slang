@@ -3,7 +3,7 @@
 module gpu_picking_id;
 
 import mltrs;
-import ray_march_camera;
+import ray_march_cameras;
 import gpu_picking_common;
 
 // Picking pipelines bind no descriptor textures or storage images; a picking

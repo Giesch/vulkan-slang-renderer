@@ -11,7 +11,7 @@ use mltrs_renderer::renderer::{
     UniformBufferHandle,
 };
 
-use render_graph_api_checks::generated::shader_atlas::particle::{OtherElement, Particle};
+use render_graph_api_checks::generated::shader_atlas::particles::{OtherElement, Particle};
 use render_graph_api_checks::generated::shader_atlas::render::{
     RenderParams, RenderParamsBindings,
 };

@@ -41,7 +41,7 @@ Each entry states what's wrong, why it's tolerable today, and what "done" means.
 - **17.** [Picking is a second rendering path rather than a pass, so every new capability must be re-implemented or refused](#17-picking-is-a-second-rendering-path-rather-than-a-pass-so-every-new-capability-must-be-re-implemented-or-refused) — **partially resolved**: `NoPush` is type-checked and render-graph exposes `picking()`, but lowering still feeds the bespoke recorder and `gpu_picking` stays legacy
 - **18.** [Reference-counted handles instead of copied buffer slot keys](#18-reference-counted-handles-instead-of-copied-buffer-slot-keys) — **open**: `validate_buffers` still runs per execute across split buffer slot kinds; real handle drops do not yet reclaim renderer slots
 - **19.** [Borrow upload frame inputs instead of cloning into a Vec](#19-borrow-upload-frame-inputs-instead-of-cloning-into-a-vec) — unnecessary per-frame allocation and copy
-- **23.** [Profile zeroed-holes packing vs. step-by-step `AssemblyProgram` splicing for split uniform/push blocks](#23-profile-zeroed-holes-packing-vs-step-by-step-assemblyprogram-splicing-for-split-uniformpush-blocks) — **open, deferred**: `AssemblyProgram` is not yet wired into frame execution or exercised by a multi-draw Roc scene
+- **23.** [Profile zeroed-holes packing vs. step-by-step `AssemblyProgram` splicing for split uniform/push blocks](#23-profile-zeroed-holes-packing-vs-step-by-step-assemblyprogram-splicing-for-split-uniformpush-blocks) — **open, deferred**: `AssemblyProgram` now runs in `PreparedPlainRenderGraph` and Roc codegen emits split `*Data`/`*Bindings`/`BlockSchema` blocks, but `roc-platform` still draws one hardcoded triangle rather than a multi-draw Roc scene
 - **24.** [Runtime flag for dev-time bounds and resource validation in prebuilt hosts](#24-runtime-flag-for-dev-time-bounds-and-resource-validation-in-prebuilt-hosts) — **open, scope changed**: the index bounds scan and `RuntimeShader::new` / `RuntimeComputeShader::new` interface re-checks are gated on `cfg!(debug_assertions)` (`validate_pipeline_resources` stays unconditional), while the `RenderGraphValidate.roc` fallback does not exist today
 - **25.** [`GPURead::read_gpu` implementations each hand-roll their deserialization](#25-gpureadread_gpu-implementations-each-hand-roll-their-deserialization) — **open**: runtime codecs and generated decoders duplicate length checks, report inconsistent type names in errors, and omit error locations
 - **26.** [`transition_image_layout` takes arbitrary layout pairs and panics on unsupported ones](#26-transition_image_layout-takes-arbitrary-layout-pairs-and-panics-on-unsupported-ones) — **open**: replace the two layout parameters with an enum of the four supported transitions so unsupported transitions fail to compile
@@ -1234,16 +1234,20 @@ verify that submitted upload bytes remain valid after the input borrow ends.
 
 ## 23. Profile zeroed-holes packing vs. step-by-step `AssemblyProgram` splicing for split uniform/push blocks
 
-> **Current status (`main` `a5c9fa3`): Still open, deferred.** Contrary to the
-> present-tense framing below, `AssemblyProgram` currently builds test-driven
-> step plans
-> ([`runtime/compile.rs:74-146`](../crates/render-graph/src/runtime/compile.rs#L74-L146))
-> rather than running in `PreparedRenderGraph::execute`
-> ([`render-graph/src/runtime.rs:1788-1826`](../crates/render-graph/src/runtime.rs#L1788-L1826)),
-> and `roc-platform` draws one hardcoded triangle via `write_uniform`
-> ([`roc-platform/src/game.rs:68-80`](../roc-platform/src/game.rs#L68-L80)). Wire
-> assembly into execution and build a multi-draw Roc scene before profiling
-> scatter costs. Historical entry follows.
+> **Current status: Still open, deferred.** `AssemblyProgram` splicing is now
+> wired into plain-data frame execution via `mltrs_render_graph::plain`
+> (`PlainRenderGraph` / `PreparedPlainRenderGraph` in
+> [`runtime/plain.rs`](../crates/render-graph/src/runtime/plain.rs)), and Roc
+> shader codegen ([`roc_codegen.rs`](../crates/cli/src/roc_codegen.rs),
+> [`block_schema.roc.askama`](../crates/cli/templates/block_schema.roc.askama),
+> [`ShaderReflection.roc`](../roc-platform/platform/ShaderReflection.roc)) now
+> splits `ParameterBlock` and push-constant structs into compact `*Data`,
+> `*Bindings`, and `BlockSchema(data, bindings)` definitions. However,
+> `roc-platform` still draws one hardcoded triangle via `write_uniform`
+> ([`roc-platform/src/game.rs:68-80`](../roc-platform/src/game.rs#L68-L80))
+> rather than executing a multi-draw Roc scene through the plain-data render
+> graph, so profiling `AssemblyProgram` scatter costs remains deferred until a
+> multi-draw Roc scene runs end-to-end. Historical entry follows.
 
 **The problem.** When a shader parameter block or push constant block is split
 into a per-frame `Data` half and a build-time `Bindings` half (for dynamic/Roc

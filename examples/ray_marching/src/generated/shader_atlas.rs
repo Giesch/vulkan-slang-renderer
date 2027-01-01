@@ -1,5 +1,5 @@
 pub mod mltrs;
-pub mod ray_march_camera;
+pub mod ray_march_cameras;
 pub mod ray_marching;
 
 use ::mltrs::shaders::atlas::ShaderAtlasRoot;

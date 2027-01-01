@@ -3,7 +3,7 @@
 module push_other_compute;
 
 import mltrs;
-import particle;
+import particles;
 
 ParameterBlock<OtherParams> otherParams;
 

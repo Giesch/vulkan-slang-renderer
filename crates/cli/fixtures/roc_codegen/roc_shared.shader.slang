@@ -3,7 +3,7 @@
 module roc_shared;
 
 import mltrs;
-import particle;
+import particles;
 
 ParameterBlock<RocSharedParams> rocSharedParams;
 

@@ -9,14 +9,14 @@
 use glam::Vec2;
 use mltrs_renderer::renderer::pipeline::{Compute, NoPush, PipelineHandle};
 use mltrs_renderer::renderer::render_graph::{
-    ComputeNode, ComputePipelineKey, GpuUpdatedSlot, GraphNode, PreparedRenderGraph, CpuUpdatedSlot,
-    UploadNode, dispatch, upload,
+    ComputeNode, ComputePipelineKey, CpuUpdatedSlot, GpuUpdatedSlot, GraphNode,
+    PreparedRenderGraph, UploadNode, dispatch, upload,
 };
 use mltrs_renderer::renderer::{
-    DrawError, FrameRenderer, GpuUpdatedBufferHandle, CpuUpdatedBufferHandle, UniformBufferHandle,
+    CpuUpdatedBufferHandle, DrawError, FrameRenderer, GpuUpdatedBufferHandle, UniformBufferHandle,
 };
 
-use render_graph_api_checks::generated::shader_atlas::particle::Particle;
+use render_graph_api_checks::generated::shader_atlas::particles::Particle;
 use render_graph_api_checks::generated::shader_atlas::sim_compute::{
     SimParams, SimParamsBindings, SimParamsData,
 };

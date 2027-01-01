@@ -1,6 +1,6 @@
 // GENERATED FILE (do not edit directly)
 
-//! shared types from slang module: ray_march_camera.slang
+//! shared types from slang module: ray_march_cameras.slang
 
 use serde::Serialize;
 

@@ -237,8 +237,8 @@ fn roc_artifact_manifest_and_stale_regeneration() {
     fs::write(project.join("main.roc"), "package [] {}\n").unwrap();
     for name in [
         "basic_triangle.shader.slang",
-        "particles.compute.slang",
-        "particle.slang",
+        "particle_update.compute.slang",
+        "particles.slang",
         "mltrs.slang",
     ] {
         copy_shader_fixture(name, &source);
@@ -250,38 +250,39 @@ fn roc_artifact_manifest_and_stale_regeneration() {
         file_manifest(&generated),
         [
             "BasicTriangle.roc",
+            "Mltrs.roc",
+            "ParticleUpdate.roc",
             "Particles.roc",
             "ShaderAtlas.roc",
-            "ShaderTypes.roc",
         ]
     );
     assert_eq!(
         file_manifest(&compiled),
         [
             "basic_triangle.frag.spv",
+            "basic_triangle.json",
             "basic_triangle.vert.spv",
-            "particles.comp.spv",
+            "particle_update.comp.json",
+            "particle_update.comp.spv",
         ]
     );
     assert!(!project.join("src").exists());
-    assert!(
-        file_manifest(&compiled)
-            .iter()
-            .all(|name| !name.ends_with(".json"))
-    );
 
     fs::write(generated.join("stale.roc"), "stale").unwrap();
+    fs::write(generated.join("ShaderTypes.roc"), "old aggregate").unwrap();
     fs::write(compiled.join("stale.json"), "stale").unwrap();
     let output = mltrs(&project, &["--compiled-dir", compiled.to_str().unwrap()]);
     assert!(output.status.success(), "{}", stderr(&output));
     assert!(!generated.join("stale.roc").exists());
+    assert!(!generated.join("ShaderTypes.roc").exists());
     assert!(!compiled.join("stale.json").exists());
 
     for name in [
         "BasicTriangle.roc",
-        "Particles.roc",
+        "ParticleUpdate.roc",
         "ShaderAtlas.roc",
-        "ShaderTypes.roc",
+        "Mltrs.roc",
+        "Particles.roc",
     ] {
         let text = fs::read_to_string(generated.join(name)).unwrap();
         // Snapshots ignore trailing whitespace; `roc fmt --check` does not.
@@ -295,8 +296,8 @@ fn roc_artifact_manifest_and_stale_regeneration() {
     fs::write(second.join("main.roc"), "package [] {}\n").unwrap();
     for name in [
         "mltrs.slang",
-        "particle.slang",
-        "particles.compute.slang",
+        "particles.slang",
+        "particle_update.compute.slang",
         "basic_triangle.shader.slang",
     ] {
         copy_shader_fixture(name, &second_source);

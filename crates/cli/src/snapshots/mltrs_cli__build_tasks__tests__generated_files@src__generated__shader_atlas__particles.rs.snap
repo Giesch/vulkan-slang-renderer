@@ -1,13 +1,18 @@
+---
+source: crates/cli/src/build_tasks.rs
+info:
+  relative_path: src/generated/shader_atlas/particles.rs
+---
 // GENERATED FILE (do not edit directly)
 
-//! shared types from slang module: particle.slang
+//! shared types from slang module: particles.slang
 
 use serde::Serialize;
 
 #[allow(unused_imports)]
-use mltrs::renderer::gpu_read::{GPURead, GpuByteLengthMismatch, GpuReadErrors, InvalidGpuEnumTag};
+use crate::renderer::gpu_read::{GPURead, GpuByteLengthMismatch, GpuReadErrors, InvalidGpuEnumTag};
 #[allow(unused_imports)]
-use mltrs::renderer::render_graph::GPUWrite;
+use crate::renderer::render_graph::GPUWrite;
 
 // glam must be built without its scalar-math feature (GPU layouts need align-16 Vec4)
 const _: () = assert!(std::mem::align_of::<glam::Vec4>() == 16);

@@ -1,5 +1,5 @@
 {
-  "sourceFileName": "particles.compute.slang",
+  "sourceFileName": "particle_update.compute.slang",
   "globalParameters": [
     {
       "kind": "parameterBlock",
