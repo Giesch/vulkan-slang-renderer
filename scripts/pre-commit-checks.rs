@@ -24,6 +24,11 @@ serde_json = "1"
 //! The output always names at least one recipe. The `test-crates` recipe
 //! takes a variadic parameter, so it and its package names come last.
 //!
+//! Paths under `roc-platform/examples/` select the always-run recipes and the
+//! Roc gate without selecting any package, since those apps live outside the
+//! cargo workspace. Other `roc-platform/` paths select nothing because
+//! `roc-platform/` has its own CI.
+//!
 //! An empty path list (for example `git commit --amend` with nothing staged)
 //! selects every package so the amended tree is still tested.
 //!
@@ -71,6 +76,11 @@ const WORKSPACE_DIRECTORIES: &[&[u8]] = &[b"scripts/", b".cargo/"];
 /// Directories that hold packages; an unknown package under them affects
 /// every package.
 const PACKAGE_DIRECTORIES: &[&[u8]] = &[b"crates/", b"examples/"];
+
+/// Directory of Roc example apps outside the cargo workspace. `_pre-commit-shaders`
+/// regenerates their shaders, so paths here select the always-run recipes and
+/// the Roc gate without selecting any package.
+const ROC_EXAMPLES_DIRECTORY: &[u8] = b"roc-platform/examples/";
 
 fn main() -> io::Result<ExitCode> {
     let Some(graph) = std::env::var_os("MLTRS_WORKSPACE_GRAPH") else {
@@ -173,6 +183,7 @@ impl Workspace {
 
 enum Scope {
     None,
+    RocExamples,
     Package(String),
     Workspace,
 }
@@ -203,6 +214,10 @@ fn scope(workspace: &Workspace, path: &[u8]) -> Scope {
         return Scope::Workspace;
     }
 
+    if path.starts_with(ROC_EXAMPLES_DIRECTORY) {
+        return Scope::RocExamples;
+    }
+
     Scope::None
 }
 
@@ -210,6 +225,7 @@ fn arguments(workspace: &Workspace, paths: &[u8]) -> Vec<String> {
     let mut packages = BTreeSet::new();
     let mut tww_assets = false;
     let mut everything = false;
+    let mut roc_examples = false;
     let mut staged = 0;
 
     for path in paths
@@ -219,6 +235,7 @@ fn arguments(workspace: &Workspace, paths: &[u8]) -> Vec<String> {
         staged += 1;
         match scope(workspace, path) {
             Scope::None => {}
+            Scope::RocExamples => roc_examples = true,
             Scope::Package(package) => {
                 tww_assets |= TWW_PACKAGES.contains(&package.as_str());
                 packages.insert(package);
@@ -236,7 +253,7 @@ fn arguments(workspace: &Workspace, paths: &[u8]) -> Vec<String> {
         workspace.with_dependents(&mut packages);
     }
 
-    if packages.is_empty() && !tww_assets {
+    if packages.is_empty() && !tww_assets && !roc_examples {
         return vec![SKIP.to_string()];
     }
 
@@ -326,8 +343,32 @@ mod tests {
             ".github/workflows/ci.yml",
             "llm_notes/plan.txt",
             "roc-platform/src/lib.rs",
+            "roc-platform/examples/basic-triangle/README.md",
+            "roc-platform/examples-extra/main.roc",
+            "roc-platform/platform/Game.roc",
         ]);
         assert_eq!(arguments, [SKIP]);
+    }
+
+    #[test]
+    fn roc_examples_regenerate_shaders_without_tests() {
+        for path in [
+            "roc-platform/examples/basic-triangle/shaders/source/file with spaces.slang",
+            "roc-platform/examples/basic-triangle/main.roc",
+        ] {
+            assert_eq!(arguments_for(&[path]), expected(false, &[]), "{path}");
+        }
+    }
+
+    #[test]
+    fn roc_examples_merge_with_packages() {
+        assert_eq!(
+            arguments_for(&[
+                "roc-platform/examples/basic-triangle/main.roc",
+                "examples/sdf_2d/src/main.rs",
+            ]),
+            expected(false, &["sdf_2d"])
+        );
     }
 
     #[test]

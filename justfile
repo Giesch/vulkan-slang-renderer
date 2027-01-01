@@ -97,7 +97,7 @@ textures:
 vendor-shaders:
     #!/usr/bin/env bash
     set -euo pipefail
-    for d in examples/*/ roc-platform/ roc-platform/examples/*/; do cargo run -p mltrs-cli -- shaders init --dir "$d/shaders/source" --force; done
+    for d in examples/*/ roc-platform/examples/*/; do cargo run -p mltrs-cli -- shaders init --dir "$d/shaders/source" --force; done
     cargo fmt
 
 # e.g. `just mltrs shaders compile --crate-dir examples/sdf_2d`
@@ -205,9 +205,72 @@ sweep-self-test:
     ./scripts/headless-sweep.sh --self-test
 
 
+# check that generated shader output in the working tree is fresh, then run all unit tests
+[unix]
+test: check-generated
+    INSTA_UPDATE=no cargo test --workspace
+
 # run all unit tests
+[windows]
 test:
     INSTA_UPDATE=no cargo test --workspace
+
+# git pathspecs for every tree managed by `mltrs shaders compile`; the Roc
+# platform host's `src/generated`, `src/generated.rs`, and `shaders/compiled`
+# are appended when `roc-platform/src/generated` exists
+generated_pathspecs := "'examples/*/shaders/compiled/*' 'examples/*/src/generated/*' 'examples/*/src/generated.rs' 'roc-platform/examples/*/shaders/compiled/*' 'roc-platform/examples/*/Generated/*'"
+
+# regenerate Roc example shader modules, plus the Roc platform host's Rust bindings when present
+[unix]
+_roc-shaders:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    "{{just_executable()}}" roc-platform roc-shaders
+    if [ -d roc-platform/src/generated ]; then
+        cargo run -p mltrs-cli -- shaders compile --crate-dir roc-platform --language rust
+        rustfmt --edition 2024 roc-platform/src/generated.rs
+    fi
+
+# regenerate every managed tree and fail with a file list if any generated file changes
+[unix]
+check-generated:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    pathspecs=({{generated_pathspecs}})
+    if [ -d roc-platform/src/generated ]; then
+        pathspecs+=('roc-platform/src/generated/*' 'roc-platform/src/generated.rs' 'roc-platform/shaders/compiled/*')
+    fi
+    # NOTE Snapshot the working tree's generated files into a temporary index
+    # so regeneration is compared against the files on disk (committed or not)
+    # without touching the real index.
+    snapshot="$(mktemp -d)"
+    trap 'rm -rf "$snapshot"' EXIT
+    snapshot_git() { GIT_INDEX_FILE="$snapshot/index" git "$@"; }
+    snapshot_git read-tree HEAD
+    # NOTE `git add` fails if a pathspec matches no files, so stage only
+    # pathspecs with at least one tracked or untracked match.
+    for p in "${pathspecs[@]}"; do
+        if [ -n "$(snapshot_git ls-files --cached --others --exclude-standard -- "$p")" ]; then
+            snapshot_git add -A -- "$p"
+        fi
+    done
+    # NOTE Invoke the CLI directly instead of `just shaders`, whose `cargo fmt`
+    # step would reformat unrelated files; format only the generated Rust files.
+    for d in examples/*/; do
+        cargo run -q -p mltrs-cli -- shaders compile --crate-dir "$d"
+    done
+    rustfmt --edition 2024 examples/*/src/generated.rs
+    "{{just_executable()}}" _roc-shaders
+    modified="$(snapshot_git diff --name-status -- "${pathspecs[@]}")"
+    added="$(snapshot_git ls-files --others --exclude-standard -- "${pathspecs[@]}" | sed $'s/^/A\t/')"
+    changed="${modified}${modified:+${added:+$'\n'}}${added}"
+    if [ -n "$changed" ]; then
+        echo "check-generated: regenerating shaders changed these generated files:" >&2
+        echo "$changed" >&2
+        echo "check-generated: the regenerated output is left in place; review and commit it" >&2
+        exit 1
+    fi
+    echo "check-generated: generated shader output is fresh"
 
 # run the unit tests of the given packages
 [unix]
@@ -276,7 +339,13 @@ _workspace-graph:
 _pre-commit-skip:
     @echo "pre-commit: staged paths need no checks"
 
-# compile shaders and stage the generated files
+# compile shaders for every Rust and Roc example and stage the generated files
 [unix]
-_pre-commit-shaders: shaders
-    git add 'examples/*/shaders/compiled/*' 'examples/*/src/generated/*'
+_pre-commit-shaders: shaders _roc-shaders
+    #!/usr/bin/env bash
+    set -euo pipefail
+    pathspecs=({{generated_pathspecs}})
+    if [ -d roc-platform/src/generated ]; then
+        pathspecs+=('roc-platform/src/generated/*' 'roc-platform/src/generated.rs' 'roc-platform/shaders/compiled/*')
+    fi
+    git add -- "${pathspecs[@]}"
